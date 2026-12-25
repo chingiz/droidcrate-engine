@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 15 draws apps that are built for it behind its bars (309578419, ENFORCE_EDGE_TO_EDGE). Its own camera app isn't
+     ready for that: its buttons would be half hidden. -->
+<overrides>
+    <change-overrides changeId="309578419">
+        <validated>
+            <override-value packageName="com.android.camera2" enabled="false" />
+        </validated>
+    </change-overrides>
+</overrides>

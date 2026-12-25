@@ -329,6 +329,7 @@ int boot(int argc, char **argv) {
         strlcpy(world->trace_name, only, sizeof world->trace_name);
         world->width = width;
         world->height = height;
+        world->dpi = dpi;
         snprintf(path, sizeof path, "%s/kmsg", opt.run);
         pid_t pid = fork();
         if (pid < 0) die("can't fork");

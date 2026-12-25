@@ -56,9 +56,12 @@ The folder holds that Android's data. Several can run at the same time, each wit
 What went wrong inside is in `run/engine.log`, with the callers of each crash. `run/kmsg` is Linux's log.
 An Android keeps the build of the engine it was started with (`run/droidcrate-engine`), so an update doesn't disturb it.
 
-In the window the mouse is a finger, scrolling drags, pinching uses two fingers, and a right click or Escape goes back.
-Command with B, H, S, P is Back, Home, Recent Apps, Power; with R it rotates, with V it types the clipboard's text, with
-the up and down arrows it changes the volume.
+The window is a phone, or a tablet or TV if the screen has the size of one, with a bar above it. In its screen the mouse is a
+finger, scrolling drags, pinching uses two fingers, and a right click or Escape goes back. The buttons at the side are Power
+and the volume, and can be held. Drag the frame or the bar to move the phone, and a corner of the frame to change its size.
+Command with B, H, S, P is Back, Home, Recent Apps, Power; with R the phone turns, with V it types the clipboard's text, with
+the up and down arrows it changes the volume, with Shift-S it saves a screenshot to the Desktop, and with 4 it gets as large
+as fits. Window > Show Frame takes the frame away. Size and place are kept in the file `window` in the instance's folder.
 
 Single Android programs run too, without starting Android:
 
@@ -98,8 +101,11 @@ Single Android programs run too, without starting Android:
 - `src/bpf.c` accepts Android's network filters and stores their tables, but never runs them.
 - `src/quirks.c` lists the functions in Android's files that are replaced by a fixed answer.
 - `src/window.c`: the display driver hands every finished picture to the window as shared memory. Nothing is encoded, and
-  while no window is open Android doesn't put pictures together. `src/input.c` is a touchscreen and a set of keys, as
-  Linux input devices, that the window writes to.
+  while no window is open Android doesn't put pictures together. `src/frame.c` draws the phone around the picture.
+  `src/input.c` is a touchscreen and a set of keys, as Linux input devices, that the window writes to.
+- `phone/` fits Android to that phone, without any code: the size of its round corners, so that the clock keeps clear of
+  them, and that holding Power opens the power menu. Android's camera app gets its picture at the top and its buttons above
+  Android's own; it was made for shorter screens, and before Android 15 drew apps behind its bars.
 
 Android's runtime (ART) is a rebuilt one, because macOS doesn't allow its heap where it normally is
 ([art/README.md](art/README.md)). The back and front camera are a program of ours that Android

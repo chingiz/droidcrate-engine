@@ -53,7 +53,7 @@ struct world {
     char boot_id[40];
     _Atomic uint64_t quirks[8];     // where the functions of quirks.c are
     _Atomic uint32_t programs[64];  // network filters that Android believes to run, by kind
-    int width, height;           // the screen
+    int width, height, dpi;      // the screen
     char trace_name[64];         // --trace-only: print the system calls of programs with this in their path
     bool net_down;               // the network, see netlink.c
     uint8_t net_prefix;

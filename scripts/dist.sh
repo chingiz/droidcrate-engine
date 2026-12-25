@@ -10,7 +10,7 @@ name="droidcrate-engine-$version" out=build/dist
 top="$out/$name"
 make >/dev/null
 rm -rf build/dist
-mkdir -p "$top/bin" "$top/scripts" "$top/art" "$top/camera"
+mkdir -p "$top/bin" "$top/scripts" "$top/art" "$top/camera" "$top/phone"
 
 cp build/droidcrate-engine "$top/bin/"
 strip -S -x "$top/bin/droidcrate-engine" 2>/dev/null
@@ -32,6 +32,7 @@ cp scripts/setup.sh scripts/get-android.sh scripts/unpack-apex.py scripts/instal
 cp -R art/prebuilt "$top/art/"
 cp -R openjdk-source "$top/"    # the source of the two libraries under the GPL has to go out with them
 cp camera/LICENSE camera/NOTICE camera/droidcrate-camera camera/droidcrate-gralloc.so camera/*.rc camera/*.xml "$top/camera/"
+cp phone/droidcrate* "$top/phone/"
 
 if grep -rlE "/Users/[a-z]" "$top" | grep .; then echo "the files above name a folder of this Mac" >&2; exit 1; fi
 tar --format ustar --no-xattrs --uid 0 --gid 0 -czf "$out/$name-arm64.tar.gz" -C "$out" "$name"

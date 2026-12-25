@@ -25,4 +25,5 @@ It is free for personal use, see the [license](LICENSE). Some parts are other pe
 | `scripts/` | the setup |
 | `art/prebuilt/` | Android's runtime (ART), changed to run on macOS |
 | `camera/` | the camera that Android sees |
+| `phone/` | fits Android and its camera app to the phone in the window, for example to its round corners |
 | `openjdk-source/` | the source of the two files in `art/prebuilt/` that are under the GPL |

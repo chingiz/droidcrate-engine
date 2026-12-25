@@ -1,11 +1,11 @@
 #!/bin/bash
-# Put what is ours into rootfs/: the rebuilt ART (Android's runtime), the camera and the device's name.
+# Put what is ours into rootfs/: the rebuilt ART (Android's runtime), the camera, what Android knows about the phone and its name.
 # The files of Android that this replaces are kept next to ours as *.orig.
 #   scripts/install-parts.sh FOLDER       art/prebuilt, or build/art/out after building it
 set -euo pipefail
 from="$(cd "$1" && pwd)"
 cd "$(dirname "$0")/.."
-camera="$PWD/camera"
+camera="$PWD/camera" phone="$PWD/phone"
 cd rootfs
 put() {   # put FILE TARGET [MODE]
   cp "$1" "$2.new"; chmod "${3:-644}" "$2.new"
@@ -28,6 +28,13 @@ put "$camera/media_profiles_V1_0.xml" vendor/etc/media_profiles_V1_0.xml
 # gralloc and forwards to it. It adds the buffers that a camera needs.
 put "$camera/droidcrate-gralloc.so" vendor/odm/lib64/hw/gralloc.redroid.so
 echo "camera: installed"
+
+# The phone that the window draws: its screen has round corners, and a held power button opens the power menu
+mkdir -p system/product/overlay/DroidcratePhone system/product/overlay/DroidcrateCameraApp system/product/etc/appcompat
+put "$phone/droidcrate-phone.apk" system/product/overlay/DroidcratePhone/droidcrate-phone.apk
+# Android's camera app: picture at the top, buttons above Android's own (see phone/build.sh)
+put "$phone/droidcrate-camera-app.apk" system/product/overlay/DroidcrateCameraApp/droidcrate-camera-app.apk
+put "$phone/droidcrate_app_exemptions.xml" system/product/etc/appcompat/compat_framework_overrides.xml
 
 # The image switches off the codecs that Android brings, in favor of others that it doesn't have. 4 is Android's default.
 sed -i '' 's/setprop debug.stagefright.ccodec 0/setprop debug.stagefright.ccodec 4/' vendor/etc/init/redroid.common.rc

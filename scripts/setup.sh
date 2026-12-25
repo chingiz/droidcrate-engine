@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 if [[ -f Makefile ]]; then make -s; fi
 art=art/prebuilt
 if [[ -e build/art/out/dex2oat64 ]]; then art=build/art/out; fi    # one's own build, if there is one
-want="$(cat "$art"/lib*.so "$art/dex2oat64" camera/droidcrate* camera/media_profiles_V1_0.xml scripts/install-parts.sh | shasum -a 256)"
+want="$(cat "$art"/lib*.so "$art/dex2oat64" camera/droidcrate* camera/media_profiles_V1_0.xml phone/droidcrate* scripts/install-parts.sh | shasum -a 256)"
 if [[ "$(cat rootfs.ready 2>/dev/null)" == "$want" ]]; then echo "Android's files are ready"; exit 0; fi
 [[ -e rootfs ]] || ./scripts/get-android.sh "$@"
 if [[ -d rootfs/odm && ! -L rootfs/odm ]]; then rmdir rootfs/odm; ln -s /vendor/odm rootfs/odm; fi    # version 0.1.0 made
