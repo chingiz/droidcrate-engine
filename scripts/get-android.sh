@@ -11,7 +11,8 @@ LAYER=698f1d07c642a52dec5d3367772fc438cbefdd253b2442da74d653dc135fefbc SIZE=6936
 file="${1:-android.tar.gz}"
 
 if [[ $# == 0 && "$(stat -f %z "$file" 2>/dev/null)" != "$SIZE" ]]; then
-  echo "downloading Android 15 from Docker Hub ($REPO, 694 MB; an interrupted download continues)"
+  echo "downloading Android 15's own files from Docker Hub (694 MB, only once; needs no VM and no Docker)"
+  echo "if this is interrupted, run it again and it continues"
   token="$(curl -fsSL --retry 3 "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$REPO:pull" |
     sed -n 's/.*"token" *: *"\([^"]*\)".*/\1/p')"
   [[ -n "$token" ]] || { echo "Docker Hub didn't answer (auth.docker.io)" >&2; exit 1; }
@@ -23,7 +24,7 @@ if [[ "$(shasum -a 256 < "$file" | cut -d' ' -f1)" != "$LAYER" ]]; then
   echo "that isn't the expected file (its checksum differs)" >&2; exit 1
 fi
 
-echo "unpacking"
+echo "unpacking Android's files"
 rm -rf rootfs.tmp; mkdir rootfs.tmp
 tar -xzf "$file" -C rootfs.tmp --no-same-owner --no-xattrs system vendor init.environ.rc
 chmod -R u+rwX rootfs.tmp
