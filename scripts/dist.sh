@@ -18,8 +18,11 @@ stamp=(--timestamp); [[ "$identity" != - ]] || stamp=(--timestamp=none)
 codesign --force --sign "$identity" --identifier droidcrate-engine --options runtime "${stamp[@]}" \
   --entitlements dist/entitlements.plist "$top/bin/droidcrate-engine"
 codesign --verify --strict "$top/bin/droidcrate-engine"
+cp -R build/droidcrate.app "$top/bin/"
+codesign --force --sign "$identity" --options runtime "${stamp[@]}" --entitlements mac-camera/entitlements.plist "$top/bin/droidcrate.app"
+codesign --verify --strict "$top/bin/droidcrate.app"
 if [[ -n "$profile" ]]; then
-  ditto -c -k "$top/bin/droidcrate-engine" "$out/notarize.zip"
+  ditto -c -k "$top/bin" "$out/notarize.zip"
   xcrun notarytool submit "$out/notarize.zip" --keychain-profile "$profile" --wait | tee "$out/notarize.log"
   grep -q "status: Accepted" "$out/notarize.log" || { echo "Apple didn't accept it: xcrun notarytool log ID --keychain-profile $profile" >&2; exit 1; }
 fi

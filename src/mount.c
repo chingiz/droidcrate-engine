@@ -25,11 +25,12 @@ struct loop { int number; };
 static void loop_note(int number, char out[1100]) { snprintf(out, 1100, "%s/loop/%d", opt.run, number); }
 
 long special_open(uint32_t number, uint64_t flags) {
+    if (number == 0xae5) return fuse_open(flags);
     int fd = kqueue();
     if (fd < 0) return err(-1);
     struct loop *l = calloc(1, sizeof *l);
-    l->number = number == 0xaed ? -1 : number == 0xae5 ? -2 : (int)(number & 0xff);
-    return file_add(fd, number == 0xae5 ? FILE_FUSE : FILE_LOOP, flags, l) ? fd : -24;
+    l->number = number == 0xaed ? -1 : (int)(number & 0xff);
+    return file_add(fd, FILE_LOOP, flags, l) ? fd : -24;
 }
 
 struct loop_info { uint64_t device, inode, rdevice, offset, size; uint32_t number, crypt, key_size, flags; uint8_t file[64], crypt_name[64], key[32]; uint64_t init[2]; };
@@ -104,7 +105,7 @@ SYS(mount) {
         struct place source;
         if ((r = path_find(-100, from, 0, &source)) < 0) return r;
         if (lstat(source.host, &s) < 0) return err(-1);
-        if (!strcmp(source.guest, at.guest)) return 0;
+        if (!strcmp(source.guest, at.guest) || !strcmp(source.canon, at.canon)) return 0;  // itself, maybe seen through another mount
         size_t n = strlen(source.guest);
         if (!strncmp(at.guest, source.guest, n) && at.guest[n] == '/') return 0;  // inside itself
         n = strlen(at.guest);
@@ -135,10 +136,15 @@ SYS(mount) {
         }
         return -6;
     }
-    if (!strcmp(type, "fuse")) {  // shared storage: Android's daemon would only pass everything on to this folder
+    if (!strcmp(type, "fuse")) {
+        // Shared storage. Android's daemon would only pass everything on to this folder, so it is shown directly. The
+        // daemon runs all the same: Android waits until it has answered the kernel's hello, and asks it other things.
+        const char *end = strrchr(at.guest, '/'), *fd = options ? strstr(options, "fd=") : NULL;
+        if (!end || strcmp(end, "/emulated") || !fd) return -19;
         m.bind = true;
         strlcpy(m.from, "/data/media", sizeof m.from);
-        return mount_add(&m);
+        if (!(r = mount_add(&m))) fuse_hello(atoi(fd + 3));
+        return r;
     }
     bool known = !strcmp(type, "tmpfs") || !strcmp(type, "cgroup2") || !strcmp(type, "configfs") || !strcmp(type, "tracefs") || !strcmp(type, "debugfs") || !strcmp(type, "bpf")
         || !strcmp(type, "pstore") || !strcmp(type, "fusectl") || !strcmp(type, "functionfs") || !strcmp(type, "ramfs");
@@ -163,7 +169,8 @@ SYS(umount2) {
     if (me->trace) note("umount %s", at.guest);
     if (me->uid[1]) return -1;
     if (me->own_mounts) return 0;
-    return mount_remove(at.canon, b & 2);
+    r = mount_remove(at.guest, b & 2);  // at.canon is already what a bind mount shows
+    return r == -22 ? mount_remove(at.canon, b & 2) : r;
 }
 
 // Private mounts. Android hides parts of the storage from each app this way. That isn't needed for things to work,

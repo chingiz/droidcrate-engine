@@ -4,6 +4,7 @@
 // place of redroid's own gralloc and forwards to it. What it adds:
 //   - YCbCr_420_888 and NV21 buffers: allocated as RGBA big enough for an NV21 layout,
 //     with the layout written at the end of the buffer (dc_layout.h), and lock_ycbcr
+//   - YV12 buffers, which the video decoders fill: the same, with planes of their own for V and U
 //   - BLOB buffers (JPEG): allocated as RGBA of at least the asked-for bytes
 //   - IMPLEMENTATION_DEFINED: allocated as RGBA_8888
 // Everything else, and every buffer that isn't one of these, goes to redroid's module.
@@ -36,6 +37,7 @@ enum {
     FMT_BLOB = 0x21,
     FMT_IMPLEMENTATION_DEFINED = 0x22,
     FMT_YCBCR_420_888 = 0x23,
+    FMT_YV12 = 0x32315659,
 };
 
 typedef const struct native_handle* buffer_handle_t;
@@ -209,7 +211,7 @@ static int dc_lock_ycbcr(const struct gralloc_module_t* m, buffer_handle_t h, in
     memset(ycbcr, 0, sizeof(*ycbcr));
     ycbcr->y = base;
     ycbcr->cr = base + layout->chroma_offset;
-    ycbcr->cb = base + layout->chroma_offset + 1;
+    ycbcr->cb = (char*)ycbcr->cr + (layout->chroma_step == 2 ? 1 : layout->cstride * ((layout->height + 1u) / 2u));
     ycbcr->ystride = layout->ystride;
     ycbcr->cstride = layout->cstride;
     ycbcr->chroma_step = layout->chroma_step;
@@ -238,11 +240,14 @@ static int dc_alloc(struct alloc_device_t* dev, int w, int h, int format, int us
         return err;
     }
 
-    if (format == FMT_YCBCR_420_888 || format == FMT_YCRCB_420_SP) {
-        /* NV21: Y plane, then interleaved V/U at half height; layout note at the end */
+    if (format == FMT_YCBCR_420_888 || format == FMT_YCRCB_420_SP || format == FMT_YV12) {
+        /* NV21: Y plane, then interleaved V/U at half height; layout note at the end.
+         * YV12: Y plane, V plane, U plane, with the strides that Android defines for it. */
         const uint32_t ystride = ((uint32_t)w + 15u) & ~15u;
         const uint32_t crows = ((uint32_t)h + 1u) / 2u;
-        const size_t bytes = (size_t)ystride * h + (size_t)ystride * crows + sizeof(struct dc_layout);
+        const uint32_t cstride = format == FMT_YV12 ? (ystride / 2u + 15u) & ~15u : ystride;
+        const size_t chroma = (size_t)cstride * crows * (format == FMT_YV12 ? 2 : 1);
+        const size_t bytes = (size_t)ystride * h + chroma + sizeof(struct dc_layout);
         const int rows = (int)((bytes + ystride - 1) / ystride);
         int ignored = 0;
         int err = b->alloc(b, (int)(ystride / 4), rows, FMT_RGBA_8888, usage, handle, &ignored);
@@ -259,12 +264,12 @@ static int dc_alloc(struct alloc_device_t* dev, int w, int h, int format, int us
             layout->width = (uint32_t)w;
             layout->height = (uint32_t)h;
             layout->ystride = ystride;
-            layout->cstride = ystride;
+            layout->cstride = cstride;
             layout->chroma_offset = ystride * (uint32_t)h;
-            layout->chroma_step = 2;
+            layout->chroma_step = format == FMT_YV12 ? 1 : 2;
             /* start black: Y 16, V/U 128 */
             memset(vaddr, 16, (size_t)ystride * h);
-            memset((char*)vaddr + layout->chroma_offset, 128, (size_t)ystride * crows);
+            memset((char*)vaddr + layout->chroma_offset, 128, chroma);
             bm->unlock(bm, *handle);
         } else {
             LOGE("could not map a new %dx%d YUV buffer", w, h);

@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Development only: build the camera and droidcrate's gralloc wrapper for arm64 Android 15.
-# Needs the NDK, the SDK and the Android 15 camera interfaces: DROIDCRATE_AIDL_SRC is a checkout of
-# https://android.googlesource.com/platform/hardware/interfaces (tag android-15.0.0_r36).
+# Needs the NDK, the SDK and the Android 15 camera interfaces in camera/aidl-src, or where DROIDCRATE_AIDL_SRC says.
+# They are these folders of https://android.googlesource.com/platform/hardware/interfaces (tag android-15.0.0_r36):
+# camera/provider/aidl, camera/device/aidl, camera/common/aidl, camera/metadata/aidl, common/aidl, common/fmq/aidl, graphics/common/aidl
 # Both outputs are stripped and committed, so nobody else needs the NDK.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-/opt/homebrew/share/android-ndk}}"
-AIDL_SRC="${DROIDCRATE_AIDL_SRC:-/tmp/droidcrate-cf/aidl-src/interfaces}"
+AIDL_SRC="${DROIDCRATE_AIDL_SRC:-$ROOT/aidl-src}"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 AIDL="$SDK/build-tools/36.0.0/aidl"
 BINDER_INC="$SDK/platforms/android-37.0/optional/libbinder_ndk_cpp"
-OUT="${DROIDCRATE_HAL_OUT:-/tmp/droidcrate-cf/hal-build}"
+OUT="${DROIDCRATE_HAL_OUT:-$ROOT/../build/camera}"
 
 [[ -x "$NDK/ndk-build" ]] || { echo "NDK not found at $NDK" >&2; exit 1; }
 [[ -d "$AIDL_SRC/camera/device/aidl" ]] || { echo "camera AIDL not found at $AIDL_SRC" >&2; exit 1; }
@@ -66,14 +67,16 @@ for dirpath, _, names in os.walk(root):
 PY
 }
 
-"$CXX" -std=c++17 -fPIC -O2 -Wall -Wextra -Wno-unused-parameter \
-  -I"$GEN" -I"$BINDER_INC" \
-  -static-libstdc++ \
-  -ffile-prefix-map="$SDK"=sdk -ffile-prefix-map="$OUT"=out -ffile-prefix-map="$ROOT"=camera \
-  -Wl,-z,max-page-size=16384 \
-  -o "$ROOT/droidcrate-camera" \
-  "$ROOT/droidcrate_camera.cpp" $(mapfile_srcs) \
-  -lbinder_ndk -llog -landroid -ldl
+rm -rf "$OUT/obj"; mkdir -p "$OUT/obj"
+compile() {   # compile FILE: its object is named after its path
+  "$CXX" -std=c++17 -fPIC -O2 -Wall -Wextra -Wno-unused-parameter -I"$GEN" -I"$BINDER_INC" \
+    -ffile-prefix-map="$SDK"=sdk -ffile-prefix-map="$OUT"=out -ffile-prefix-map="$ROOT"=camera \
+    -c -o "$OUT/obj/$(echo "${1#"$OUT/"}" | tr / _).o" "$1"
+}
+export -f compile; export CXX GEN BINDER_INC SDK OUT ROOT
+{ echo "$ROOT/droidcrate_camera.cpp"; mapfile_srcs; } | tr '\n' '\0' \
+  | xargs -0 -n 1 -P "$(sysctl -n hw.perflevel0.logicalcpu)" bash -c 'compile "$0"'
+"$CXX" -static-libstdc++ -Wl,-z,max-page-size=16384 -o "$ROOT/droidcrate-camera" "$OUT"/obj/*.o -lbinder_ndk -llog -landroid -ldl
 "$PREBUILT/bin/llvm-strip" --strip-all "$ROOT/droidcrate-camera"   # ~2.4 MB -> ~0.5 MB; this copy ships in git
 chmod +x "$ROOT/droidcrate-camera"
 echo "built $ROOT/droidcrate-camera"

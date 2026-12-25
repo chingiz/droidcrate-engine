@@ -154,6 +154,7 @@ int mount_add(const struct mount *m);
 int mount_remove(const char *at, bool with_children);
 void mount_views_split(void);
 bool mount_of(const char *guest, struct mount *out);
+bool mount_of_type(const char *type);
 struct owner { uint32_t uid, gid; mode_t mode; bool packets; };    // as Android sees them; the mode says what kind of file it is
 struct stat;
 void owner_get(const struct stat *s, struct owner *o);
@@ -162,8 +163,9 @@ mode_t owner_mac_mode(mode_t mode, bool folder);
 mode_t owner_making(bool folder);                     // make it with this mode, then call owner_new
 void owner_settle(int fd, const char *host, struct stat *s);  // before owner_get, for a file that may be brand new
 int may_change_folder(const char *host);              // add or remove this file: 0 or an error
-int may_open(int fd, int flags);
+int may_open(int fd, const char *host, int flags);
 bool owner_allows(const struct owner *o, uint32_t uid, int want);
+bool in_shared_storage(const char *host);
 void owner_new(int fd, const char *host, mode_t mode, bool folder);
 
 // proc.c: /proc and /sys. -1000: this path isn't one of ours, look at the disk
@@ -186,6 +188,8 @@ void file_copy(int from, int to);
 void file_adopt(int fd);
 void files_adopt_all(void);
 int fifo_new(bool nonblock);
+long fuse_open(uint64_t flags);
+void fuse_hello(int fd);
 void file_close(int fd);
 long file_read(struct thread *t, int fd, struct file *f, void *buf, uint64_t len);
 long file_write(int fd, struct file *f, const void *buf, uint64_t len);
@@ -225,6 +229,9 @@ void instance_use(const char *dir);
 bool instance_running(void);
 void instance_engine(char **argv);                   // go on as the build that this instance was started with
 int window(const char *dir, const char *title);      // window.c
+int camera(const char *dir, const char *what);       // camera.c
+void camera_create(void);
+void camera_boot(void);
 _Noreturn void program_run(const char *path, char **argv, char **envp, bool restarted);
 
 // binder.c

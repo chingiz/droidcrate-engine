@@ -173,7 +173,7 @@ static long device_open(uint32_t number, int flags, uint64_t linux_flags) {
     char path[1100];
     flags &= ~(O_CREAT | O_EXCL | O_TRUNC);
     switch (number) {
-    case 0x103: host = "/dev/null"; break;
+    case 0x103: case 0xf900: host = "/dev/null"; break;  // 0xf900: /dev/dma_heap/system, which is all in ioctl
     case 0x105: case 0x107: host = "/dev/zero"; break;
     case 0x108: case 0x109: case 0xab7: host = "/dev/urandom"; break;
     case 0x500: host = "/dev/tty"; break;
@@ -221,7 +221,7 @@ SYS(openat) {
     // Emptying has to wait until we know that it is allowed.
     int empty = flags & O_TRUNC && me->uid[3] ? O_TRUNC : 0;
     if (!(flags & O_CREAT)) {
-        fd = may_open(open(p.host, flags & ~empty), flags);
+        fd = may_open(open(p.host, flags & ~empty), p.host, flags);
         if (fd >= 0 && empty) ftruncate((int)fd, 0);
         return err(fd);
     }
@@ -229,7 +229,7 @@ SYS(openat) {
     mode_t mode = (mode_t)d & 07777 & ~me->umask;
     for (int i = 0; i < 20; i++) {
         if (!(flags & O_EXCL) && ((fd = open(p.host, flags & ~(O_CREAT | empty))) >= 0 || errno != ENOENT)) {
-            fd = may_open((int)fd, flags);
+            fd = may_open((int)fd, p.host, flags);
             if (fd >= 0 && empty) ftruncate((int)fd, 0);
             return err(fd);
         }
@@ -361,7 +361,7 @@ SYS(fcntl) {
     UNUSED;
     int fd = (int)a;
     struct file *s = file_at(a);
-    bool real = s && (s->kind == FILE_EVENT || s->kind == FILE_PACKET);  // macOS knows whether it blocks
+    bool real = s && (s->kind == FILE_EVENT || s->kind == FILE_PACKET || s->kind == FILE_FUSE);  // macOS knows whether it blocks
     struct lock { int16_t type, whence; int32_t pad; int64_t start, len; int32_t pid; } *l = (void *)c;
     switch (b) {
     case 0: return copied(fd, err(fcntl(fd, F_DUPFD, (int)c)));
@@ -680,8 +680,8 @@ static long may_access(struct thread *t, int dirfd, const char *path, int want, 
     long r = sys_newfstatat(t, (uint64_t)dirfd, (uint64_t)path, (uint64_t)&s, (uint64_t)(flags & AT_LINUX_NOFOLLOW), 0, 0);
     if (r < 0 || !want) return r;
     struct owner o = {s.uid, s.gid, (mode_t)s.mode};
-    if (!owner_allows(&o, uid, want)) return -13;
     struct place p;
+    if (!owner_allows(&o, uid, want) && (path_find(dirfd, path, 0, &p) || !in_shared_storage(p.host))) return -13;
     if (want & 2 && !path_find(dirfd, path, 0, &p) && p.image) return -30;
     return 0;
 }
@@ -907,7 +907,24 @@ SYS(ioctl) {
     case 0x40045431: return ioctl(fd, TIOCPTYGRANT) < 0 || ioctl(fd, TIOCPTYUNLK) < 0 ? err(-1) : 0;
     case 0x540e: return err(ioctl(fd, TIOCSCTTY, 0));
     case 0x541b: if (s && s->kind == FILE_PACKET) { *(int *)c = (int)packet_waiting(fd); return 0; } return err(ioctl(fd, FIONREAD, c));
-    case 0x5421: if (s && s->kind != FILE_EVENT && s->kind != FILE_PACKET) { s->nonblock = *(int *)c != 0; return 0; } return err(ioctl(fd, FIONBIO, c));
+    case 0x5421: if (s && s->kind != FILE_EVENT && s->kind != FILE_PACKET && s->kind != FILE_FUSE) { s->nonblock = *(int *)c != 0; return 0; } return err(ioctl(fd, FIONBIO, c));
+    // Memory to share with devices, which the codecs work with. There are no devices, so it's like a memfd.
+    case 0xc0184800: {
+        struct { uint64_t len; uint32_t fd, fd_flags; uint64_t heap_flags; } *h = (void *)c;
+        if (!h->len || h->len > 1ull << 32) return -22;
+        int memory = temp_file(NULL, 0);
+        if (memory < 0) return memory;
+        if (ftruncate(memory, (off_t)((h->len + 4095) & ~4095ull)) < 0) { long r = err(-1); close(memory); return r; }
+        if (!(h->fd_flags & 02000000)) fcntl(memory, F_SETFD, 0);
+        h->fd = (uint32_t)memory;
+        return 0;
+    }
+    case 0x40086200: case 0x40046201: case 0x40086201: return fcntl(fd, F_GETFD) < 0 ? -9 : 0;  // DMA_BUF: sync, and its name
+    // Attributes of files: vold gives each app's folder on shared storage a project number, to count its size by. There
+    // are no quotas here, so nothing is kept.
+    case 0x801c581f: memset((void *)c, 0, 28); return fcntl(fd, F_GETFD) < 0 ? -9 : 0;  // FS_IOC_FSGETXATTR
+    case 0x80086601: *(uint32_t *)c = 0; return fcntl(fd, F_GETFD) < 0 ? -9 : 0;        // FS_IOC_GETFLAGS
+    case 0x401c5820: case 0x40086602: return fcntl(fd, F_GETFD) < 0 ? -9 : 0;
     case 0x5450: return err(fcntl(fd, F_SETFD, 0));
     case 0x5451: return err(fcntl(fd, F_SETFD, FD_CLOEXEC));
     }

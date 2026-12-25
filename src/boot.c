@@ -86,6 +86,8 @@ static void fill_dev(void) {
         owner_set(-1, at, &(struct owner){0, 1004, 0660 | S_IFCHR});
     }
     input_create();
+    device(in_run("dev/dma_heap/system"), 249, 0, 0444 | S_IFCHR);
+    camera_create();
     static const char *const names[] = {"binder", "hwbinder", "vndbinder"};
     for (int i = 0; i < 3; i++) device(in_run("dev/binderfs/%s", names[i]), 235, (uint32_t)i + 1, 0666 | S_IFCHR);
 }
@@ -342,6 +344,7 @@ int boot(int argc, char **argv) {
             world->init = getpid();
             program_run("/system/bin/init", args, env, false);
         }
+        camera_boot();
         int status = 0;
         while (waitpid(pid, &status, 0) != pid) if (asked) { kill(pid, SIGKILL); }
         int ending = world->ending;

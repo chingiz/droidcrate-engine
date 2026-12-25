@@ -1,4 +1,5 @@
 // Android paths -> macOS paths: Android's root folder, what is mounted in it, and its links.
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
@@ -116,6 +117,13 @@ int mount_add(const struct mount *m) {
     world_unlock();
     return 0;
 }
+bool mount_of_type(const char *type) {
+    bool found = false;
+    world_lock();
+    for (uint32_t i = 0; !found && i < world->mounts_n; i++) found = !strcmp(world->mounts[i].type, type);
+    world_unlock();
+    return found;
+}
 int mount_remove(const char *at, bool with_children) {
     world_lock();
     int found = -1;
@@ -173,6 +181,12 @@ int path_guest(const char *host, char out[1024]) {
         char *end = version + strcspn(version, "/");
         memmove(version, end, strlen(end) + 1);
         n = (int)strlen(out);
+    }
+    // Shared storage is a view of /data/media, and apps only know files by their name there.
+    if (!strncmp(out, "/data/media/", 12) && isdigit(out[12]) && mount_at("/mnt/user/0/emulated")) {
+        char inside[1024];
+        strlcpy(inside, out + 12, sizeof inside);
+        n = snprintf(out, 1024, "/storage/emulated/%s", inside);
     }
     if (!n) n = (int)strlcpy(out, "/", 1024);
     return n;
@@ -357,6 +371,12 @@ bool owner_allows(const struct owner *o, uint32_t uid, int want) {
     return (bits & want) == want;
 }
 
+// Shared storage belongs to all apps: Android's daemon opens its files for them. Here they do it themselves.
+bool in_shared_storage(const char *host) {
+    size_t n = strlen(opt.run);  // the instance's folder, and "run"
+    return n > 3 && !strncmp(host, opt.run, n - 3) && !strncmp(host + n - 3, "data/media/", 11);
+}
+
 static bool above_permissions(void) { return !me->uid[3] || me->caps >> 1 & 1; }
 int may_change_folder(const char *host) {
     if (above_permissions()) return 0;
@@ -370,17 +390,17 @@ int may_change_folder(const char *host) {
     if (lstat(parent, &s) < 0) return 0;
     owner_settle(-1, parent, &s);
     owner_get(&s, &o);
-    return owner_allows(&o, me->uid[3], 3) ? 0 : -13;
+    return owner_allows(&o, me->uid[3], 3) || in_shared_storage(host) ? 0 : -13;
 }
 // For a file that was just opened. The answer takes its place if it's no.
-int may_open(int fd, int flags) {
+int may_open(int fd, const char *host, int flags) {
     struct stat s;
     struct owner o;
     if (fd < 0 || above_permissions() || fstat(fd, &s) < 0) return fd;
     owner_settle(fd, NULL, &s);
     owner_get(&s, &o);
     int want = (flags & 3) == O_RDONLY ? 4 : (flags & 3) == O_WRONLY ? 2 : 6;
-    if (owner_allows(&o, me->uid[3], want)) return fd;
+    if (owner_allows(&o, me->uid[3], want) || in_shared_storage(host)) return fd;
     close(fd);
     errno = EACCES;
     return -1;

@@ -154,7 +154,7 @@ SYS(bpf) {
         int fd = open(at.host, O_RDWR | O_CLOEXEC);
         if (fd < 0) return err(-1);
         if (fstat(fd, &s) < 0 || pread(fd, &h, sizeof h, 0) != sizeof h || h.magic != MAGIC) { close(fd); return -22; }
-        return err(may_open(fd, read_only ? O_RDONLY : write_only ? O_WRONLY : O_RDWR));
+        return err(may_open(fd, "", read_only ? O_RDONLY : write_only ? O_WRONLY : O_RDWR));
     }
     case 15: {
         struct { uint32_t fd, len; uint64_t info; } *p = (void *)b;

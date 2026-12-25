@@ -23,10 +23,14 @@ put "$camera/droidcrate_camera.rc" vendor/etc/init/droidcrate_camera.rc
 mkdir -p vendor/etc/vintf/manifest vendor/odm/lib64/hw
 put "$camera/droidcrate_camera.xml" vendor/etc/vintf/manifest/droidcrate_camera.xml
 put "$camera/droidcrate_camera_features.xml" vendor/etc/permissions/droidcrate_camera_features.xml
+put "$camera/media_profiles_V1_0.xml" vendor/etc/media_profiles_V1_0.xml
 # libhardware looks in /odm (a link to /vendor/odm) before /vendor, so this one loads instead of the image's own
 # gralloc and forwards to it. It adds the buffers that a camera needs.
 put "$camera/droidcrate-gralloc.so" vendor/odm/lib64/hw/gralloc.redroid.so
 echo "camera: installed"
+
+# The image switches off the codecs that Android brings, in favor of others that it doesn't have. 4 is Android's default.
+sed -i '' 's/setprop debug.stagefright.ccodec 0/setprop debug.stagefright.ccodec 4/' vendor/etc/init/redroid.common.rc
 
 # Android allows these to its shell user, by group. Here all files belong to the person at the Mac. (run-as itself
 # refuses other users.)

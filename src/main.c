@@ -60,6 +60,7 @@ static void usage(void) {
          "usage: droidcrate-engine [--root DIR] [--instance DIR] [--trace] PROGRAM [ARGS...]\n"
          "       droidcrate-engine boot --instance DIR [--port N] [--size WxH@DPI] [--fps N] [--set androidboot.X=Y] [--trace]\n"
          "       droidcrate-engine window DIR [--title T]   show the screen\n"
+         "       droidcrate-engine camera DIR [on|off]      let Android's apps use the Mac's camera\n"
          "       droidcrate-engine status DIR   running or not\n"
          "       droidcrate-engine stop DIR\n"
          "       droidcrate-engine --version\n\n"
@@ -137,6 +138,11 @@ int main(int argc, char **argv, char **envp) {
         instance_engine(argv);
         const char *title = argc > 3 && !strcmp(argv[argc - 2], "--title") ? argv[argc - 1] : NULL;
         return *argv[1] == 'w' ? window(dir, title) : instance_stop(dir);
+    }
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "camera")) {
+        instance_use(argv[2]);
+        instance_engine(argv);
+        return camera(argv[2], argv[3]);
     }
     int i = argc > 1 && !strcmp(argv[1], "boot") ? argc : 1;
     const char *instance = NULL;

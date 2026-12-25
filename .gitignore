@@ -6,3 +6,4 @@ art-src/
 art-src.tmp/
 rootfs.ready
 android.tar.gz
+camera/aidl-src/

@@ -441,7 +441,7 @@ static long send_msg(struct thread *t, int fd, const struct linux_msg *l, int fl
             for (uint32_t i = 0; i < n && fds < 253; i++) {
                 struct file *f = file_at((uint64_t)from[i]);
                 int give = from[i];
-                if (f && (f->kind == FILE_CONTROL || f->kind == FILE_LOOP || f->kind == FILE_FUSE) && temps < 16) give = temp[temps++] = open("/dev/null", O_RDWR | O_CLOEXEC);  // these mean nothing elsewhere
+                if (f && (f->kind == FILE_CONTROL || f->kind == FILE_LOOP) && temps < 16) give = temp[temps++] = open("/dev/null", O_RDWR | O_CLOEXEC);  // these mean nothing elsewhere
                 ((int *)CMSG_DATA(&control.h))[fds++] = give;
             }
         } else if (c->level == 1 && c->type == 2 && !me->uid[1]) {

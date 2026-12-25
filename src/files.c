@@ -81,13 +81,34 @@ SYS(eventfd2) {
     if (first) write(fd, &first, 8);
     return file_add(fd, FILE_EVENT, b, b & 1 ? files : NULL) ? fd : -24;
 }
+
+// ---- /dev/fuse: a FIFO too, because it is sent to another process ----------------------------
+//
+// The kernel's side is only a hello. What is written here are answers, which nobody needs.
+
+#define FUSE_MARK 0100      // pipes never have the x bits
+long fuse_open(uint64_t flags) {
+    int fd = fifo_new(flags & L_NONBLOCK);
+    if (fd < 0) return err(-1);
+    fchmod(fd, 0600 | FUSE_MARK);
+    return file_add(fd, FILE_FUSE, flags, NULL) ? fd : -24;
+}
+void fuse_hello(int fd) {
+    struct { uint32_t len, what; uint64_t id, node; uint32_t uid, gid, pid, pad, major, minor, readahead, flags; }
+        init = {.len = sizeof init, .what = 26, .id = 1, .major = 7, .minor = 13};  // from 14 on, the daemon would use splice
+    struct file *f = file_at((uint64_t)fd);
+    if (f && f->kind == FILE_FUSE) write(fd, &init, sizeof init);
+}
+
 // A descriptor from another process or from before execve
 void file_adopt(int fd) {
     struct stat s;
     if (fstat(fd, &s) < 0 || file_at((uint64_t)fd)) return;
     if (S_ISSOCK(s.st_mode)) { socket_adopt(fd); return; }
-    if (!S_ISFIFO(s.st_mode) || !(s.st_mode & EVENT_MARK)) return;
-    file_add(fd, FILE_EVENT, fcntl(fd, F_GETFD) & FD_CLOEXEC ? L_CLOEXEC : 0, s.st_mode & EVENT_SEMAPHORE ? files : NULL);
+    if (!S_ISFIFO(s.st_mode) || !(s.st_mode & (EVENT_MARK | FUSE_MARK))) return;
+    uint64_t flags = fcntl(fd, F_GETFD) & FD_CLOEXEC ? L_CLOEXEC : 0;
+    if (s.st_mode & FUSE_MARK) file_add(fd, FILE_FUSE, flags, NULL);
+    else file_add(fd, FILE_EVENT, flags, s.st_mode & EVENT_SEMAPHORE ? files : NULL);
 }
 void files_adopt_all(void) {
     struct proc_fdinfo fds[1024];
@@ -350,7 +371,15 @@ long file_read(struct thread *t, int fd, struct file *f, void *buf, uint64_t len
     case FILE_SIGNAL: return len < 128 ? -22 : err(read(fd, buf, len / 128 * 128));
     case FILE_FOLDER: return -21;
     case FILE_CONTROL: return 0;
-    case FILE_FUSE: case FILE_WATCH: {  // nothing ever arrives
+    case FILE_FUSE:
+        for (;;) {
+            struct pollfd p = {fd, POLLIN, 0};
+            if (poll(&p, 1, 200) > 0) return err(read(fd, buf, len));
+            if (!mount_of_type("fuse")) return -19;  // the daemon ends when its storage is unmounted
+            if (fcntl(fd, F_GETFL) & O_NONBLOCK) return -11;
+            if (signals_waiting(t)) return -4;
+        }
+    case FILE_WATCH: {  // nothing ever arrives
         while (!f->nonblock) { if (signals_waiting(t)) return -4; usleep(200000); }
         return -11;
     }

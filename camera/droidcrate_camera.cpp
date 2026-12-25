@@ -1,5 +1,5 @@
-// AIDL camera provider for Android in droidcrate: a back and a front camera that show a
-// test pattern (a face-shaped oval and a moving bar).
+// AIDL camera provider for Android in droidcrate: a back and a front camera. They show the word "droidcrate" and a
+// moving line (dc_picture.h), or what the Mac's camera sees if it is switched on (dc_frames.h).
 //
 // Streams: preview (IMPLEMENTATION_DEFINED, filled as RGBA_8888), RGBA_8888, YUV_420_888
 // and JPEG (BLOB), up to three processed streams plus one JPEG at once, which covers
@@ -19,6 +19,7 @@
 #include <aidl/android/hardware/graphics/common/PixelFormat.h>
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -28,17 +29,27 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "dc_frames.h"
+#include "dc_jpeg.h"
 #include "dc_layout.h"
+#include "dc_picture.h"
 
+using ::droidcrate::JpegEncoder;
+using ::droidcrate::Painted;
+using ::droidcrate::Picture;
+using ::droidcrate::Scaled;
 using ::aidl::android::hardware::camera::common::CameraResourceCost;
 using ::aidl::android::hardware::camera::common::VendorTagSection;
 using ::aidl::android::hardware::camera::device::BnCameraDevice;
@@ -646,378 +657,93 @@ CameraMetadata blob(const std::vector<uint8_t>& bytes) {
     return metadata;
 }
 
-// ---------------------------------------------------------------- the picture
+// ---------------------------------------------------------------- the Mac's camera, see dc_frames.h
 
-struct Rgb {
-    uint8_t r, g, b;
-};
-
-struct Yuv {
-    uint8_t y, u, v;
-};
-
-Yuv toYuv(Rgb c) {  // BT.601 full range (JFIF)
-    const float r = c.r, g = c.g, b = c.b;
-    auto clamp = [](float v) { return static_cast<uint8_t>(std::min(255.f, std::max(0.f, v + 0.5f))); };
-    return {clamp(0.299f * r + 0.587f * g + 0.114f * b),
-            clamp(128.f - 0.168736f * r - 0.331264f * g + 0.5f * b),
-            clamp(128.f + 0.5f * r - 0.418688f * g - 0.081312f * b)};
+int64_t clockNow() {  // the clock that goes with TIMESTAMP_SOURCE_UNKNOWN; video files get wrong times from any other
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return static_cast<int64_t>(now.tv_sec) * 1000000000LL + now.tv_nsec;
 }
 
-// Three colors: background, face, bar. Drawn in sensor coordinates (landscape); apps
-// rotate by the sensor orientation, so the oval is wide here and tall on a phone screen.
-class Pattern {
+class MacCamera {
    public:
-    Pattern(int width, int height, int frame, bool front) : w_(width), h_(height) {
-        palette_[0] = front ? Rgb{0x26, 0x2a, 0x36} : Rgb{0x20, 0x20, 0x20};
-        palette_[1] = Rgb{0xC0, 0x90, 0x70};
-        palette_[2] = front ? Rgb{0x40, 0x80, 0xE0} : Rgb{0x40, 0xC0, 0x40};
-        for (int i = 0; i < 3; ++i) yuv_[i] = toYuv(palette_[i]);
-        rx_ = 0.30f * h_;  // along the sensor's long side: the face's height on screen
-        ry_ = 0.22f * h_;
-        const int bar = (frame * 9) % std::max(w_, 1);
-        const int half = std::max(2, w_ / 150);
-        bar0_ = std::max(0, bar - half);
-        bar1_ = std::min(w_, bar + half);
-    }
+    enum class Look { Painted, Blank, Live };
 
-    int width() const { return w_; }
-
-    // Palette index (0 background, 1 face, 2 bar) of each pixel in row y; out has width() bytes.
-    void row(int y, uint8_t* out) const {
-        std::memset(out, 0, static_cast<size_t>(w_));
-        const float dy = (y + 0.5f - h_ / 2.f) / ry_;
-        if (dy * dy < 1.f) {
-            const float half = rx_ * std::sqrt(1.f - dy * dy);
-            const int x0 = std::max(0, static_cast<int>(std::lround(w_ / 2.f - half)));
-            const int x1 = std::min(w_, static_cast<int>(std::lround(w_ / 2.f + half)));
-            if (x1 > x0) std::memset(out + x0, 1, static_cast<size_t>(x1 - x0));
+    explicit MacCamera(bool front) : front_(front), opened_(clockNow()) {
+        fd_ = ::open("/dev/droidcrate-camera", O_RDWR | O_CLOEXEC);
+        if (fd_ < 0) return;
+        void* map = mmap(nullptr, DC_FRAMES_SIZE, PROT_READ, MAP_SHARED, fd_, 0);
+        if (map == MAP_FAILED) return;
+        shared_ = static_cast<const uint8_t*>(map);
+        if (frames()->magic != DC_FRAMES_MAGIC) {
+            munmap(map, DC_FRAMES_SIZE);
+            shared_ = nullptr;
+            return;
         }
-        if (bar1_ > bar0_) std::memset(out + bar0_, 2, static_cast<size_t>(bar1_ - bar0_));
+        seen_ = load(frames()->latest);
+        ask(opened_);
     }
+    ~MacCamera() {
+        if (shared_ != nullptr) munmap(const_cast<uint8_t*>(shared_), DC_FRAMES_SIZE);
+        if (fd_ >= 0) ::close(fd_);
+    }
+    MacCamera(const MacCamera&) = delete;
+    MacCamera& operator=(const MacCamera&) = delete;
 
-    Rgb rgb(int index) const { return palette_[index]; }
-    Yuv yuv(int index) const { return yuv_[index]; }
+    // What to show now. Live: pixels() is a copy of the newest picture, width() x height().
+    Look look() {
+        if (shared_ == nullptr || load(frames()->state) != DC_CAMERA_READY) return Look::Painted;
+        const int64_t now = clockNow();
+        if (now - asked_ > 500000000LL) ask(now);
+        const uint32_t latest = load(frames()->latest);
+        if (latest != seen_ && take()) {
+            changed_ = now;
+            return Look::Live;
+        }
+        if (changed_ != 0 && now - changed_ < 2000000000LL) return Look::Live;  // the same one once more
+        return changed_ == 0 && now - opened_ < 3000000000LL ? Look::Blank : Look::Painted;
+    }
+    const uint32_t* pixels() const { return pixels_.data(); }
+    int width() const { return width_; }
+    int height() const { return height_; }
 
    private:
-    int w_, h_;
-    float rx_, ry_;
-    int bar0_, bar1_;
-    Rgb palette_[3];
-    Yuv yuv_[3];
+    const dc_frames* frames() const { return reinterpret_cast<const dc_frames*>(shared_); }
+    static uint32_t load(const uint32_t& value) { return __atomic_load_n(&value, __ATOMIC_ACQUIRE); }
+
+    void ask(int64_t now) {
+        const uint32_t words[2] = {load(frames()->asked) + 1, front_ ? 1u : 0u};
+        if (pwrite(fd_, words, sizeof(words), offsetof(dc_frames, asked)) != sizeof(words)) ALOGE("can't ask for the Mac's camera");
+        asked_ = now;
+    }
+
+    bool take() {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            const uint32_t latest = load(frames()->latest);
+            const auto& slot = frames()->slots[latest % DC_FRAMES_SLOTS];
+            const uint32_t width = load(slot.width), height = load(slot.height);
+            if (latest == 0 || width == 0 || height == 0 || static_cast<uint64_t>(width) * height * 4 > DC_FRAMES_SLOT) return false;
+            const auto* from = reinterpret_cast<const uint32_t*>(
+                    shared_ + DC_FRAMES_HEADER + static_cast<size_t>(latest % DC_FRAMES_SLOTS) * DC_FRAMES_SLOT);
+            pixels_.assign(from, from + static_cast<size_t>(width) * height);
+            if (load(frames()->latest) - latest >= DC_FRAMES_SLOTS - 1) continue;  // it was being overwritten
+            width_ = static_cast<int>(width);
+            height_ = static_cast<int>(height);
+            seen_ = latest;
+            return true;
+        }
+        return false;
+    }
+
+    const bool front_;
+    const int64_t opened_;
+    int fd_ = -1;
+    const uint8_t* shared_ = nullptr;
+    int64_t asked_ = 0, changed_ = 0;
+    uint32_t seen_ = 0;
+    std::vector<uint32_t> pixels_;
+    int width_ = 0, height_ = 0;
 };
-
-// ---------------------------------------------------------------- baseline JPEG
-
-class JpegEncoder {
-   public:
-    // 4:4:4 baseline JPEG with an EXIF orientation tag.
-    std::vector<uint8_t> encode(const Pattern& pattern, int width, int height, int quality,
-                                int orientationDegrees) {
-        out_.clear();
-        out_.reserve(static_cast<size_t>(width) * height / 4 + 4096);
-        bits_ = 0;
-        nbits_ = 0;
-        buildTables(quality);
-        marker(0xD8);
-        writeExif(orientationDegrees);
-        writeQuant();
-        writeFrame(width, height);
-        writeHuffman();
-        writeScan();
-
-        int prevDc[3] = {0, 0, 0};
-        float block[3][64];
-        std::vector<uint8_t> stripe(static_cast<size_t>(width) * 8);
-        for (int by = 0; by < height; by += 8) {
-            for (int y = 0; y < 8; ++y) {
-                pattern.row(std::min(by + y, height - 1), stripe.data() + static_cast<size_t>(y) * width);
-            }
-            for (int bx = 0; bx < width; bx += 8) {
-                for (int y = 0; y < 8; ++y) {
-                    const uint8_t* line = stripe.data() + static_cast<size_t>(y) * width;
-                    for (int x = 0; x < 8; ++x) {
-                        const Yuv c = pattern.yuv(line[std::min(bx + x, width - 1)]);
-                        block[0][y * 8 + x] = c.y - 128.f;
-                        block[1][y * 8 + x] = c.u - 128.f;
-                        block[2][y * 8 + x] = c.v - 128.f;
-                    }
-                }
-                encodeBlock(block[0], quantY_, dcY_, acY_, &prevDc[0]);
-                encodeBlock(block[1], quantC_, dcC_, acC_, &prevDc[1]);
-                encodeBlock(block[2], quantC_, dcC_, acC_, &prevDc[2]);
-            }
-        }
-        flushBits();
-        marker(0xD9);
-        return std::move(out_);
-    }
-
-   private:
-    struct Huff {
-        uint16_t code[256];
-        uint8_t len[256];
-    };
-
-    static constexpr uint8_t kZigzag[64] = {
-            0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 11, 4,  5,  12, 19, 26, 33, 40, 48,
-            41, 34, 27, 20, 13, 6,  7,  14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23,
-            30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
-    static constexpr uint8_t kLumaQ[64] = {
-            16, 11, 10, 16, 24,  40,  51,  61,  12, 12, 14, 19, 26,  58,  60,  55,
-            14, 13, 16, 24, 40,  57,  69,  56,  14, 17, 22, 29, 51,  87,  80,  62,
-            18, 22, 37, 56, 68,  109, 103, 77,  24, 35, 55, 64, 81,  104, 113, 92,
-            49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99};
-    static constexpr uint8_t kChromaQ[64] = {
-            17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99,
-            99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
-            99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99};
-    static constexpr uint8_t kDcYBits[16] = {0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0};
-    static constexpr uint8_t kDcCBits[16] = {0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0};
-    static constexpr uint8_t kDcVals[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
-    static constexpr uint8_t kAcYBits[16] = {0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d};
-    static constexpr uint8_t kAcYVals[162] = {
-            0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51,
-            0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1,
-            0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18,
-            0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
-            0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57,
-            0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
-            0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92,
-            0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
-            0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3,
-            0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8,
-            0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2,
-            0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa};
-    static constexpr uint8_t kAcCBits[16] = {0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77};
-    static constexpr uint8_t kAcCVals[162] = {
-            0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07,
-            0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09,
-            0x23, 0x33, 0x52, 0xf0, 0x15, 0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25,
-            0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38,
-            0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56,
-            0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74,
-            0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
-            0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5,
-            0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba,
-            0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6,
-            0xd7, 0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2,
-            0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa};
-
-    static void buildHuff(const uint8_t bits[16], const uint8_t* vals, Huff* h) {
-        std::memset(h, 0, sizeof(*h));
-        uint16_t code = 0;
-        int k = 0;
-        for (int len = 1; len <= 16; ++len) {
-            for (int i = 0; i < bits[len - 1]; ++i) {
-                h->code[vals[k]] = code++;
-                h->len[vals[k]] = static_cast<uint8_t>(len);
-                ++k;
-            }
-            code <<= 1;
-        }
-    }
-
-    void buildTables(int quality) {
-        quality = std::min(100, std::max(1, quality));
-        const int scale = quality < 50 ? 5000 / quality : 200 - quality * 2;
-        for (int i = 0; i < 64; ++i) {
-            quantY_[i] = static_cast<uint8_t>(std::min(255, std::max(1, (kLumaQ[i] * scale + 50) / 100)));
-            quantC_[i] = static_cast<uint8_t>(std::min(255, std::max(1, (kChromaQ[i] * scale + 50) / 100)));
-        }
-        buildHuff(kDcYBits, kDcVals, &dcY_);
-        buildHuff(kDcCBits, kDcVals, &dcC_);
-        buildHuff(kAcYBits, kAcYVals, &acY_);
-        buildHuff(kAcCBits, kAcCVals, &acC_);
-        if (!cosReady_) {
-            for (int u = 0; u < 8; ++u) {
-                const float cu = u == 0 ? std::sqrt(0.125f) : 0.5f;
-                for (int x = 0; x < 8; ++x) cos_[u][x] = cu * std::cos((2 * x + 1) * u * 3.14159265f / 16.f);
-            }
-            cosReady_ = true;
-        }
-    }
-
-    void byte(uint8_t b) { out_.push_back(b); }
-    void word(uint16_t w) {
-        byte(static_cast<uint8_t>(w >> 8));
-        byte(static_cast<uint8_t>(w));
-    }
-    void marker(uint8_t m) {
-        byte(0xFF);
-        byte(m);
-    }
-
-    void writeExif(int degrees) {
-        uint16_t orientation = 1;
-        switch (((degrees % 360) + 360) % 360) {
-            case 90: orientation = 6; break;
-            case 180: orientation = 3; break;
-            case 270: orientation = 8; break;
-            default: break;
-        }
-        marker(0xE1);
-        word(2 + 6 + 8 + 2 + 12 + 4);
-        const uint8_t header[] = {'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8};
-        for (uint8_t b : header) byte(b);
-        word(1);       // one IFD0 entry
-        word(0x0112);  // Orientation
-        word(3);       // SHORT
-        word(0);
-        word(1);  // count
-        word(orientation);
-        word(0);
-        word(0);  // no next IFD
-        word(0);
-    }
-
-    void writeQuant() {
-        marker(0xDB);
-        word(2 + 2 * 65);
-        byte(0);
-        for (int i = 0; i < 64; ++i) byte(quantY_[kZigzag[i]]);
-        byte(1);
-        for (int i = 0; i < 64; ++i) byte(quantC_[kZigzag[i]]);
-    }
-
-    void writeFrame(int width, int height) {
-        marker(0xC0);
-        word(8 + 3 * 3);
-        byte(8);
-        word(static_cast<uint16_t>(height));
-        word(static_cast<uint16_t>(width));
-        byte(3);
-        const uint8_t comps[3][3] = {{1, 0x11, 0}, {2, 0x11, 1}, {3, 0x11, 1}};
-        for (const auto& c : comps) {
-            byte(c[0]);
-            byte(c[1]);
-            byte(c[2]);
-        }
-    }
-
-    void writeTable(uint8_t cls, const uint8_t bits[16], const uint8_t* vals, int count) {
-        byte(cls);
-        for (int i = 0; i < 16; ++i) byte(bits[i]);
-        for (int i = 0; i < count; ++i) byte(vals[i]);
-    }
-
-    void writeHuffman() {
-        marker(0xC4);
-        word(2 + (17 + 12) * 2 + (17 + 162) * 2);
-        writeTable(0x00, kDcYBits, kDcVals, 12);
-        writeTable(0x10, kAcYBits, kAcYVals, 162);
-        writeTable(0x01, kDcCBits, kDcVals, 12);
-        writeTable(0x11, kAcCBits, kAcCVals, 162);
-    }
-
-    void writeScan() {
-        marker(0xDA);
-        word(6 + 2 * 3);
-        byte(3);
-        byte(1);
-        byte(0x00);
-        byte(2);
-        byte(0x11);
-        byte(3);
-        byte(0x11);
-        byte(0);
-        byte(63);
-        byte(0);
-    }
-
-    void putBits(uint32_t value, int count) {
-        bits_ = (bits_ << count) | (value & ((1u << count) - 1));
-        nbits_ += count;
-        while (nbits_ >= 8) {
-            const uint8_t b = static_cast<uint8_t>(bits_ >> (nbits_ - 8));
-            byte(b);
-            if (b == 0xFF) byte(0);
-            nbits_ -= 8;
-        }
-    }
-
-    void flushBits() {
-        if (nbits_ > 0) putBits(0x7F, 8 - nbits_);
-    }
-
-    static int category(int v) {
-        v = std::abs(v);
-        int n = 0;
-        while (v) {
-            ++n;
-            v >>= 1;
-        }
-        return n;
-    }
-
-    void putValue(int v, int n) {
-        if (n == 0) return;
-        if (v < 0) v += (1 << n) - 1;
-        putBits(static_cast<uint32_t>(v), n);
-    }
-
-    void encodeBlock(const float* in, const uint8_t* quant, const Huff& dc, const Huff& ac, int* prevDc) {
-        float tmp[64];
-        for (int y = 0; y < 8; ++y) {  // rows
-            for (int u = 0; u < 8; ++u) {
-                float s = 0;
-                for (int x = 0; x < 8; ++x) s += cos_[u][x] * in[y * 8 + x];
-                tmp[y * 8 + u] = s;
-            }
-        }
-        int coef[64];
-        for (int u = 0; u < 8; ++u) {  // columns
-            for (int v = 0; v < 8; ++v) {
-                float s = 0;
-                for (int y = 0; y < 8; ++y) s += cos_[v][y] * tmp[y * 8 + u];
-                const int natural = v * 8 + u;
-                coef[natural] = static_cast<int>(std::lround(s / quant[natural]));
-            }
-        }
-        const int diff = coef[0] - *prevDc;
-        *prevDc = coef[0];
-        const int dcCat = category(diff);
-        putBits(dc.code[dcCat], dc.len[dcCat]);
-        putValue(diff, dcCat);
-        int run = 0;
-        for (int i = 1; i < 64; ++i) {
-            const int v = coef[kZigzag[i]];
-            if (v == 0) {
-                ++run;
-                continue;
-            }
-            while (run > 15) {
-                putBits(ac.code[0xF0], ac.len[0xF0]);
-                run -= 16;
-            }
-            const int cat = category(v);
-            const int symbol = (run << 4) | cat;
-            putBits(ac.code[symbol], ac.len[symbol]);
-            putValue(v, cat);
-            run = 0;
-        }
-        if (run > 0) putBits(ac.code[0x00], ac.len[0x00]);
-    }
-
-    std::vector<uint8_t> out_;
-    uint32_t bits_ = 0;
-    int nbits_ = 0;
-    uint8_t quantY_[64], quantC_[64];
-    Huff dcY_, dcC_, acY_, acC_;
-    float cos_[8][8];
-    bool cosReady_ = false;
-};
-
-constexpr uint8_t JpegEncoder::kZigzag[64];
-constexpr uint8_t JpegEncoder::kLumaQ[64];
-constexpr uint8_t JpegEncoder::kChromaQ[64];
-constexpr uint8_t JpegEncoder::kDcYBits[16];
-constexpr uint8_t JpegEncoder::kDcCBits[16];
-constexpr uint8_t JpegEncoder::kDcVals[12];
-constexpr uint8_t JpegEncoder::kAcYBits[16];
-constexpr uint8_t JpegEncoder::kAcYVals[162];
-constexpr uint8_t JpegEncoder::kAcCBits[16];
-constexpr uint8_t JpegEncoder::kAcCVals[162];
 
 // ---------------------------------------------------------------- buffers
 
@@ -1108,16 +834,10 @@ struct Pending {
     std::vector<PendingBuffer> buffers;
 };
 
-int64_t bootTime() {
-    timespec now{};
-    clock_gettime(CLOCK_BOOTTIME, &now);
-    return static_cast<int64_t>(now.tv_sec) * 1000000000LL + now.tv_nsec;
-}
-
 class Session : public BnCameraDeviceSession {
    public:
     Session(const std::shared_ptr<ICameraDeviceCallback>& callback, bool front)
-        : callback_(callback), front_(front) {
+        : callback_(callback), front_(front), mac_(front) {
         worker_ = std::thread([this] { loop(); });
     }
 
@@ -1263,25 +983,36 @@ class Session : public BnCameraDeviceSession {
 
     // ---- filling buffers
 
-    bool fill(const PendingBuffer& buffer, const StreamInfo& info, const Settings& settings, int32_t frame) {
+    bool fill(const PendingBuffer& buffer, const StreamInfo& info, const Settings& settings, int32_t frame,
+              MacCamera::Look look) {
         if (buffer.cached == nullptr) return false;
         if (buffer.fence >= 0) {
             pollfd p{buffer.fence, POLLIN, 0};
             ::poll(&p, 1, 1000);
         }
-        const Pattern pattern(info.width, info.height, frame, front_);
+        if (look == MacCamera::Look::Live) {
+            return fill(*buffer.cached, Scaled(mac_.pixels(), mac_.width(), mac_.height(), info.width, info.height), info,
+                        settings);
+        }
+        auto& painted = painted_[{info.width, info.height}];
+        if (painted == nullptr) painted = std::make_unique<Painted>(info.width, info.height, front_);
+        painted->frame(frame, look == MacCamera::Look::Blank);
+        return fill(*buffer.cached, *painted, info, settings);
+    }
+
+    bool fill(const CachedBuffer& cached, const Picture& picture, const StreamInfo& info, const Settings& settings) {
         switch (info.kind) {
             case Kind::Rgba:
-                return fillRgba(buffer.cached->hardware, pattern, info);
+                return fillRgba(cached.hardware, picture, info);
             case Kind::Yuv:
-                return fillYuv(*buffer.cached, pattern, info);
+                return fillYuv(cached, picture, info);
             case Kind::Blob:
-                return fillJpeg(*buffer.cached, pattern, info, settings);
+                return fillJpeg(cached, picture, info, settings);
         }
         return false;
     }
 
-    static bool fillRgba(AHardwareBuffer* hardware, const Pattern& pattern, const StreamInfo& info) {
+    static bool fillRgba(AHardwareBuffer* hardware, const Picture& picture, const StreamInfo& info) {
         void* address = nullptr;
         if (hardware == nullptr ||
             AHardwareBuffer_lock(hardware, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &address) != 0 ||
@@ -1292,61 +1023,54 @@ class Session : public BnCameraDeviceSession {
         AHardwareBuffer_Desc desc{};
         AHardwareBuffer_describe(hardware, &desc);
         const uint32_t stride = desc.stride > 0 ? desc.stride : desc.width;
-        uint32_t colors[3];
-        for (int i = 0; i < 3; ++i) {
-            const Rgb c = pattern.rgb(i);
-            colors[i] = 0xFF000000u | (uint32_t{c.b} << 16) | (uint32_t{c.g} << 8) | c.r;
-        }
-        auto* pixels = static_cast<uint32_t*>(address);
         const int width = std::min<int>(info.width, static_cast<int>(desc.width));
         const int height = std::min<int>(info.height, static_cast<int>(desc.height));
-        std::vector<uint8_t> line(static_cast<size_t>(pattern.width()));
+        std::vector<uint32_t> line(static_cast<size_t>(info.width));
         for (int y = 0; y < height; ++y) {
-            pattern.row(y, line.data());
-            uint32_t* row = pixels + static_cast<size_t>(y) * stride;
-            for (int x = 0; x < width; ++x) row[x] = colors[line[x]];
+            picture.row(y, line.data());
+            std::memcpy(static_cast<uint32_t*>(address) + static_cast<size_t>(y) * stride, line.data(), static_cast<size_t>(width) * 4);
         }
         AHardwareBuffer_unlock(hardware, nullptr);
         return true;
     }
 
-    static bool fillYuv(const CachedBuffer& cached, const Pattern& pattern, const StreamInfo& info) {
+    static bool fillYuv(const CachedBuffer& cached, const Picture& picture, const StreamInfo& info) {
         if (cached.map == nullptr || cached.mapSize < sizeof(dc_layout)) return false;
         const auto* layout = reinterpret_cast<const dc_layout*>(cached.map + cached.mapSize - sizeof(dc_layout));
         if (layout->magic != DC_LAYOUT_MAGIC || layout->width < static_cast<uint32_t>(info.width) ||
-            layout->height < static_cast<uint32_t>(info.height)) {
+            layout->height < static_cast<uint32_t>(info.height) || layout->chroma_step != 2) {
             ALOGE("YUV buffer has no droidcrate layout (is the gralloc wrapper installed?)");
             return false;
         }
-        uint8_t* yPlane = cached.map;
-        uint8_t* vu = cached.map + layout->chroma_offset;
-        const uint8_t luma[3] = {pattern.yuv(0).y, pattern.yuv(1).y, pattern.yuv(2).y};
-        std::vector<uint8_t> line(static_cast<size_t>(pattern.width()));
+        std::vector<uint32_t> line(static_cast<size_t>(info.width));
         for (int y = 0; y < info.height; ++y) {
-            pattern.row(y, line.data());
-            uint8_t* row = yPlane + static_cast<size_t>(y) * layout->ystride;
-            for (int x = 0; x < info.width; ++x) row[x] = luma[line[x]];
+            picture.row(y, line.data());
+            uint8_t* row = cached.map + static_cast<size_t>(y) * layout->ystride;
+            for (int x = 0; x < info.width; ++x) row[x] = ::droidcrate::lumaOf(line[x]);
             if (y % 2 != 0) continue;
-            uint8_t* chroma = vu + static_cast<size_t>(y / 2) * layout->cstride;
+            uint8_t* vu = cached.map + layout->chroma_offset + static_cast<size_t>(y / 2) * layout->cstride;
             for (int x = 0; x + 1 < info.width; x += 2) {
-                const Yuv c = pattern.yuv(line[x]);
-                chroma[x] = c.v;
-                chroma[x + 1] = c.u;
+                vu[x] = ::droidcrate::redOf(line[x]);
+                vu[x + 1] = ::droidcrate::blueOf(line[x]);
             }
         }
         return true;
     }
 
-    bool fillJpeg(const CachedBuffer& cached, const Pattern& pattern, const StreamInfo& info, const Settings& settings) {
+    bool fillJpeg(const CachedBuffer& cached, const Picture& picture, const StreamInfo& info, const Settings& settings) {
         if (cached.map == nullptr) return false;
         size_t capacity = info.bufferSize > 0 ? static_cast<size_t>(info.bufferSize) : cached.mapSize;
         capacity = std::min(capacity, cached.mapSize);
-        const std::vector<uint8_t> jpeg =
-                jpeg_.encode(pattern, info.width, info.height, settings.jpegQuality, settings.jpegOrientation);
         const size_t trailer = 8;  // CameraBlob { blobId = JPEG (0x00FF), blobSizeBytes }
-        if (capacity < trailer || jpeg.size() > capacity - trailer) {
-            ALOGE("JPEG of %zu bytes does not fit a %zu-byte buffer", jpeg.size(), capacity);
-            return false;
+        std::vector<uint8_t> jpeg;
+        // A real picture can need more room than the buffer has, so go down with the quality until it fits
+        for (int quality = settings.jpegQuality;; quality -= 15) {
+            jpeg = jpeg_.encode(picture, info.width, info.height, quality, settings.jpegOrientation);
+            if (capacity >= trailer && jpeg.size() <= capacity - trailer) break;
+            if (quality <= 15) {
+                ALOGE("JPEG of %zu bytes does not fit a %zu-byte buffer", jpeg.size(), capacity);
+                return false;
+            }
         }
         std::memcpy(cached.map, jpeg.data(), jpeg.size());
         const int32_t header[2] = {0x00FF, static_cast<int32_t>(jpeg.size())};
@@ -1492,13 +1216,13 @@ class Session : public BnCameraDeviceSession {
                 busy_ = true;
             }
             const bool hurry = stopped_.load() || flushing_;
-            const int64_t now = bootTime();
+            const int64_t now = clockNow();
             if (!hurry && next > now) {
                 const int64_t wait = next - now;
                 timespec ts{static_cast<time_t>(wait / 1000000000LL), static_cast<long>(wait % 1000000000LL)};
                 nanosleep(&ts, nullptr);
             }
-            const int64_t timestamp = bootTime();
+            const int64_t timestamp = clockNow();
             next = std::max(next + kFrameNs, timestamp);
             deliver(item, timestamp);
             {
@@ -1523,6 +1247,7 @@ class Session : public BnCameraDeviceSession {
         result.partialResult = 1;
         result.inputBuffer.streamId = -1;  // no input buffer; streamId 0 makes cameraserver crash
         result.result = blob(resultMetadata(timestamp, item.settings));
+        const MacCamera::Look look = mac_.look();
         for (auto& buffer : item.buffers) {
             StreamInfo info;
             {
@@ -1540,7 +1265,7 @@ class Session : public BnCameraDeviceSession {
                     if (copy >= 0) returned.buffer.fds.emplace_back(copy);
                 }
                 returned.buffer.ints = buffer.cached->ints;
-                if (info.width > 0 && fill(buffer, info, item.settings, item.frameNumber)) {
+                if (info.width > 0 && fill(buffer, info, item.settings, item.frameNumber, look)) {
                     returned.status = BufferStatus::OK;
                 }
             }
@@ -1574,7 +1299,10 @@ class Session : public BnCameraDeviceSession {
     std::map<int64_t, CachedBuffer> cache_;
     std::deque<Pending> queue_;
     Settings settings_;  // only touched on the binder thread that calls processCaptureRequest
-    JpegEncoder jpeg_;   // only used on the worker thread
+    // only used on the worker thread
+    JpegEncoder jpeg_;
+    MacCamera mac_;
+    std::map<std::pair<int32_t, int32_t>, std::unique_ptr<Painted>> painted_;  // by size
     std::thread worker_;
     std::atomic<bool> stopped_{false};
     bool busy_ = false;

@@ -47,6 +47,7 @@ adb connect 127.0.0.1:5650
 adb -s 127.0.0.1:5650 install app.apk
 ./build/droidcrate-engine --instance ~/my-android sh                  # a root shell inside
 ./build/droidcrate-engine --instance ~/my-android ip link set eth0 down   # take it offline
+./build/droidcrate-engine camera ~/my-android on                      # apps see what the Mac's camera sees; or off
 ./build/droidcrate-engine status ~/my-android                         # does it run?
 ./build/droidcrate-engine stop ~/my-android
 ```
@@ -101,8 +102,14 @@ Single Android programs run too, without starting Android:
   Linux input devices, that the window writes to.
 
 Android's runtime (ART) is a rebuilt one, because macOS doesn't allow its heap where it normally is
-([art/README.md](art/README.md)). The back and front camera show a test pattern; they are a program of ours that Android
+([art/README.md](art/README.md)). The back and front camera are a program of ours that Android
 starts like a phone maker's (`camera/`).
+
+- The cameras show a test picture, or what the Mac's camera sees. macOS gives its camera to apps, so a small one,
+  `droidcrate.app` (`mac-camera/`), has it, and hands the pictures over in shared memory. It runs the Mac's camera only
+  while an Android app uses one.
+- Shared storage (`/sdcard`) is a folder of the instance. Android puts a FUSE file system in front of it, which checks
+  what each app may see; `src/files.c` answers just enough of `/dev/fuse` for Android to consider it mounted.
 
 ## Measurements
 
@@ -174,9 +181,10 @@ The linked list shows what the moved heap costs: one more instruction per step.
 - Programs that aren't position-independent can't run, because macOS doesn't allow their addresses.
 - Network filters don't run: data limits, blocking single apps and VPN rules have no effect. `DnsResolver`, a newer
   way to look up names, fails; the usual one works. `ping` doesn't work. Only IPv4 name servers are used.
-- Apps' private views of the storage are ignored: an app can see that other apps' folders exist.
+- Every app can see and change all files on shared storage, and see that other apps' folders exist. File systems that apps
+  provide themselves (`StorageManager.openProxyFileDescriptor`) aren't supported.
 - `inotify` never reports anything. Signals above 31 to other processes are ignored. Threads can't have file tables of their own.
-- There is no Bluetooth. Video playback hasn't been tried.
+- There is no Bluetooth. The cameras have no focus, zoom, flash or exposure to change.
 - Android's code is visibly changed in memory, so a program that hashes its own code notices.
   BoringSSL's startup check does and is switched off; anti-tamper code in apps may too.
 - A missing system call is reported by name.
@@ -195,6 +203,7 @@ The linked list shows what the moved heap costs: one more instruction per step.
 ```sh
 ./scripts/test.sh                        # compares with what real Linux said (tests/expected); needs the Android NDK
 ./scripts/test.sh commands               # only shell commands; doesn't need it
+./scripts/test-android.sh                # starts a new Android: shared storage, cameras, video; needs the Android SDK
 ./scripts/probes.sh ~/my-android 5650    # droidcrate's 15 checks on a started Android; needs its test project
 ./scripts/bench.sh ~/other-android 5651  # boot, app start, install, CPU and memory
 ```
@@ -218,11 +227,11 @@ setup makes, holds Google's and others' files under their licenses and is never 
 ## Release
 
 ```sh
-echo 0.2.1 > VERSION
-scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.2.1-arm64.tar.gz
+echo 0.2.2 > VERSION
+scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.2.2-arm64.tar.gz
 scripts/dist.sh "Developer ID Application: NAME (TEAM)" PROFILE   # the same, signed and notarized by Apple
 ```
 
-Upload it as release `v0.2.1` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
+Upload it as release `v0.2.2` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
 a login saved by `xcrun notarytool store-credentials PROFILE`. The first signed version also needs `ENGINE_TEAM` in droidcrate,
 and the note about signing taken out of `dist/README.md`.

@@ -5,8 +5,17 @@ CFLAGS += -DVERSION='"$(shell cat VERSION)"'
 SRC := $(wildcard src/*.c) src/entry.S
 OBJ := $(patsubst src/%,build/%.o,$(SRC))
 
+all: build/droidcrate-engine build/droidcrate.app/Contents/MacOS/droidcrate
+
 build/droidcrate-engine: $(OBJ)
 	$(CC) $(CFLAGS) -o $@ $^ -lcompression -lobjc
+
+# The Mac's camera for Android's apps. An app, because macOS gives the camera to apps.
+build/droidcrate.app/Contents/MacOS/droidcrate: mac-camera/main.m mac-camera/Info.plist mac-camera/entitlements.plist camera/dc_frames.h Makefile
+	mkdir -p $(@D)
+	cp mac-camera/Info.plist build/droidcrate.app/Contents/
+	$(CC) -O2 -Wall -Wextra -Wno-unused-parameter -arch arm64 -mmacosx-version-min=14.4 -fobjc-arc -o $@ $< -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework AppKit
+	codesign --force --sign - --entitlements mac-camera/entitlements.plist build/droidcrate.app 2>/dev/null
 
 build/%.o: src/% $(wildcard src/*.h) Makefile VERSION | build
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -17,4 +26,4 @@ build:
 clean:
 	rm -rf build
 
-.PHONY: clean
+.PHONY: all clean

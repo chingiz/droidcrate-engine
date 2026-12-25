@@ -23,8 +23,8 @@ struct dc_layout {
     uint32_t height;
     uint32_t ystride;       /* bytes per Y row */
     uint32_t cstride;       /* bytes per chroma row */
-    uint32_t chroma_offset; /* first chroma byte: V, then U (NV21) */
-    uint32_t chroma_step;   /* 2: V and U interleaved */
+    uint32_t chroma_offset; /* first chroma byte: V, then U (NV21); or all of V, then all of U (YV12) */
+    uint32_t chroma_step;   /* 2: V and U interleaved; 1: one after the other */
     uint32_t reserved[8];
 };
 

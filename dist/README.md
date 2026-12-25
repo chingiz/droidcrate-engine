@@ -21,7 +21,7 @@ It is free for personal use, see the [license](LICENSE). Some parts are other pe
 
 | Folder | What it is |
 | --- | --- |
-| `bin/` | the program |
+| `bin/` | the program, and `droidcrate.app`, which has the Mac's camera when you switch that on |
 | `scripts/` | the setup |
 | `art/prebuilt/` | Android's runtime (ART), changed to run on macOS |
 | `camera/` | the camera that Android sees |
