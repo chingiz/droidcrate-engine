@@ -1,0 +1,263 @@
+diff --git a/art/libartbase/base/casts.h b/art/libartbase/base/casts.h
+index 70a7035..fff8db8 100644
+--- a/art/libartbase/base/casts.h
++++ b/art/libartbase/base/casts.h
+@@ -25,6 +25,7 @@
+ 
+ #include <android-base/logging.h>
+ 
++#include "heap_base.h"
+ #include "stl_util_identity.h"
+ 
+ namespace art {
+@@ -163,7 +164,7 @@ inline Dest reinterpret_cast32(Source source) {
+   static_assert(std::is_pointer_v<Dest>, "Dest must be a pointer.");
+   // Check that we don't lose any non-0 bits here.
+   static_assert(sizeof(uintptr_t) >= sizeof(Source), "Expecting at least 32-bit pointers.");
+-  return reinterpret_cast<Dest>(static_cast<uintptr_t>(static_cast<uint32_t>(source)));
++  return HeapAddress<std::remove_pointer_t<Dest>>(static_cast<uint32_t>(source));
+ }
+ 
+ template <typename Dest, typename Source>
+@@ -172,7 +173,7 @@ inline Dest reinterpret_cast32(Source* ptr) {
+   static_assert(std::is_same_v<Dest, int32_t> || std::is_same_v<Dest, uint32_t>,
+                 "Dest must be int32_t or uint32_t.");
+   static_assert(sizeof(uintptr_t) >= sizeof(Dest), "Expecting at least 32-bit pointers.");
+-  return static_cast<Dest>(dchecked_integral_cast<uint32_t>(reinterpret_cast<uintptr_t>(ptr)));
++  return static_cast<Dest>(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ptr)));
+ }
+ 
+ }  // namespace art
+diff --git a/art/libartbase/base/globals.h b/art/libartbase/base/globals.h
+index 7348444..16a52ad 100644
+--- a/art/libartbase/base/globals.h
++++ b/art/libartbase/base/globals.h
+@@ -55,7 +55,7 @@ static constexpr size_t kMaxPageSize = kMinPageSize;
+ // this is the value to be used in images files for aligning contents to page size.
+ // However, it's temporarily set to 4096 now, to prevent dex2oat from creating sparse files.
+ // TODO(b/378794327): Fix this.
+-static constexpr size_t kElfSegmentAlignment = kMinPageSize;
++static constexpr size_t kElfSegmentAlignment = 16384;  // droidcrate-engine: a page on macOS
+ 
+ // Clion, clang analyzer, etc can falsely believe that "if (kIsDebugBuild)" always
+ // returns the same value. By wrapping into a call to another constexpr function, we force it
+@@ -136,7 +136,7 @@ static constexpr bool kHostStaticBuildEnabled = false;
+ inline ALWAYS_INLINE size_t GetPageSizeSlow() {
+   static_assert(kPageSizeAgnostic, "The dynamic version is only for page size agnostic build");
+ #ifdef __linux__
+-  static const size_t page_size = sysconf(_SC_PAGE_SIZE);
++  static constexpr size_t page_size = 16384;  // droidcrate-engine: macOS's, whatever Android believes
+ #else
+   static const size_t page_size = 4096;
+ #endif
+diff --git a/art/libartbase/base/heap_base.h b/art/libartbase/base/heap_base.h
+new file mode 100644
+index 0000000..5009b9a
+--- /dev/null
++++ b/art/libartbase/base/heap_base.h
+@@ -0,0 +1,40 @@
++// droidcrate-engine: where the 4 GB that holds ART's heap starts.
++//
++// ART keeps references to objects in 32 bits, which normally means the heap lies below 4 GB. macOS
++// gives 64-bit Arm programs no memory there, so the heap starts at 1 << 39 instead. A reference is
++// still the low 32 bits of the address, and null is still 0. Because the base is a single bit:
++//   - address -> reference: keep the low 32 bits
++//   - reference -> address: "orr reg, reg, #ART_HEAP_BASE", one instruction, harmless when repeated
++// In compiled code and assembly only the low 32 bits of a register that holds a reference count; it
++// is made an address just before it is used as one, and C++ code called from there does the same
++// with FromManaged(). Used as an address, a null reference is the base itself. Nothing is ever
++// mapped there, so ART's null checks by page fault keep working.
++#ifndef ART_LIBARTBASE_BASE_HEAP_BASE_H_
++#define ART_LIBARTBASE_BASE_HEAP_BASE_H_
++
++#define ART_HEAP_BASE 0x8000000000
++
++#ifndef __ASSEMBLER__
++#include <stddef.h>
++#include <stdint.h>
++
++namespace art {
++
++static constexpr uintptr_t kHeapBase = ART_HEAP_BASE;
++
++// The address for a 32-bit reference (or image address); null stays null.
++template <typename T>
++static inline T* HeapAddress(uint32_t ref) {
++  return ref == 0u ? nullptr : reinterpret_cast<T*>(kHeapBase | ref);
++}
++
++// The same for a pointer argument or result that came from compiled code or assembly.
++template <typename T>
++static inline T* FromManaged(T* ref) {
++  return HeapAddress<T>(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref)));
++}
++
++}  // namespace art
++#endif  // __ASSEMBLER__
++
++#endif  // ART_LIBARTBASE_BASE_HEAP_BASE_H_
+diff --git a/art/libartbase/base/utils.h b/art/libartbase/base/utils.h
+index 4b86651..e1d757d 100644
+--- a/art/libartbase/base/utils.h
++++ b/art/libartbase/base/utils.h
+@@ -28,6 +28,7 @@
+ 
+ #include "casts.h"
+ #include "globals.h"
++#include "heap_base.h"
+ #include "macros.h"
+ #include "pointer_size.h"
+ 
+@@ -39,7 +40,7 @@ namespace art {
+ 
+ static inline uint32_t PointerToLowMemUInt32(const void* p) {
+   uintptr_t intp = reinterpret_cast<uintptr_t>(p);
+-  DCHECK_LE(intp, 0xFFFFFFFFU);
++  DCHECK_LE(intp & ~kHeapBase, 0xFFFFFFFFU);
+   return intp & 0xFFFFFFFFU;
+ }
+ 
+diff --git a/art/openjdkjvm/OpenjdkJvm.cc b/art/openjdkjvm/OpenjdkJvm.cc
+index c0f874f..e1ed7df 100644
+--- a/art/openjdkjvm/OpenjdkJvm.cc
++++ b/art/openjdkjvm/OpenjdkJvm.cc
+@@ -29,6 +29,8 @@
+  * questions.
+  */
+ 
++// Changed for droidcrate-engine in December 2026: the functions keep their plain C names (extern "C" below).
++
+ /*
+  * Services that OpenJDK expects the VM to provide.
+  */
+@@ -65,6 +67,9 @@
+ #include "thread_list.h"
+ #include "verify_object.h"
+ 
++// droidcrate-engine: libopenjdk.so looks these up by their plain C names.
++extern "C" {
++
+ #undef LOG_TAG
+ #define LOG_TAG "artopenjdk"
+ 
+@@ -486,3 +491,5 @@ JNIEXPORT __attribute__((noreturn))  void JVM_Halt(jint code) {
+ JNIEXPORT jboolean JVM_IsNaN(jdouble d) {
+   return isnan(d);
+ }
++
++}  // extern "C"
+diff --git a/art/runtime/class_table-inl.h b/art/runtime/class_table-inl.h
+index 2ea49db..3c1fba1 100644
+--- a/art/runtime/class_table-inl.h
++++ b/art/runtime/class_table-inl.h
+@@ -214,12 +214,12 @@ inline void ClassTable::TableSlot::VisitRoot(const Visitor& visitor) const {
+ }
+ 
+ inline ObjPtr<mirror::Class> ClassTable::TableSlot::ExtractPtr(uint32_t data) {
+-  return reinterpret_cast<mirror::Class*>(data & ~kHashMask);
++  return HeapAddress<mirror::Class>(data & ~kHashMask);
+ }
+ 
+ inline uint32_t ClassTable::TableSlot::Encode(ObjPtr<mirror::Class> klass, uint32_t hash_bits) {
+   DCHECK_LE(hash_bits, kHashMask);
+-  return reinterpret_cast<uintptr_t>(klass.Ptr()) | hash_bits;
++  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(klass.Ptr())) | hash_bits;
+ }
+ 
+ inline ClassTable::TableSlot::TableSlot(ObjPtr<mirror::Class> klass, uint32_t descriptor_hash)
+diff --git a/art/runtime/gc/heap.h b/art/runtime/gc/heap.h
+index 20a74a4..b72d405 100644
+--- a/art/runtime/gc/heap.h
++++ b/art/runtime/gc/heap.h
+@@ -738,7 +738,7 @@ class Heap {
+ 
+   // Check if a pointer points to a boot image.
+   bool IsBootImageAddress(const void* p) const {
+-    return reinterpret_cast<uintptr_t>(p) - boot_images_start_address_ < boot_images_size_;
++    return reinterpret_cast<uintptr_t>(p) - (kHeapBase | boot_images_start_address_) < boot_images_size_;
+   }
+ 
+   space::DlMallocSpace* GetDlMallocSpace() const {
+diff --git a/art/runtime/lock_word-inl.h b/art/runtime/lock_word-inl.h
+index 4108b1a..48bf948 100644
+--- a/art/runtime/lock_word-inl.h
++++ b/art/runtime/lock_word-inl.h
+@@ -43,7 +43,7 @@ inline Monitor* LockWord::FatLockMonitor() const {
+ 
+ inline size_t LockWord::ForwardingAddress() const {
+   DCHECK_EQ(GetState(), kForwardingAddress);
+-  return value_ << kForwardingAddressShift;
++  return kHeapBase | static_cast<uint32_t>(value_ << kForwardingAddressShift);
+ }
+ 
+ inline LockWord::LockWord() : value_(0) {
+diff --git a/art/runtime/lock_word.h b/art/runtime/lock_word.h
+index b717b1f..79dd7f7 100644
+--- a/art/runtime/lock_word.h
++++ b/art/runtime/lock_word.h
+@@ -23,6 +23,7 @@
+ #include <android-base/logging.h>
+ 
+ #include "base/bit_utils.h"
++#include "base/heap_base.h"
+ #include "base/macros.h"
+ #include "read_barrier.h"
+ 
+@@ -151,7 +152,8 @@ class LockWord {
+ 
+   static LockWord FromForwardingAddress(size_t target) {
+     DCHECK_ALIGNED(target, (1 << kStateSize));
+-    return LockWord((target >> kForwardingAddressShift) | kStateForwardingAddressShifted);
++    return LockWord((static_cast<uint32_t>(target) >> kForwardingAddressShift) |
++                    kStateForwardingAddressShifted);
+   }
+ 
+   static LockWord FromHashCode(uint32_t hash_code, uint32_t gc_state) {
+diff --git a/art/runtime/runtime.h b/art/runtime/runtime.h
+index 97eac64..8d1677a 100644
+--- a/art/runtime/runtime.h
++++ b/art/runtime/runtime.h
+@@ -860,7 +860,7 @@ class Runtime {
+   // This helps diagnosing in case code tries to wrongly access such
+   // entries.
+   static mirror::Class* GetWeakClassSentinel() {
+-    return reinterpret_cast<mirror::Class*>(0xebadbeef);
++    return HeapAddress<mirror::Class>(0xebadbeef);
+   }
+ 
+   // Create a normal LinearAlloc or low 4gb version if we are 64 bit AOT compiler.
+diff --git a/art/runtime/thread-inl.h b/art/runtime/thread-inl.h
+index 432453e..7f37a0b 100644
+--- a/art/runtime/thread-inl.h
++++ b/art/runtime/thread-inl.h
+@@ -44,7 +44,8 @@ inline size_t Thread::GetStackOverflowProtectedSize() {
+   // The kMemoryToolStackGuardSizeScale is expected to be 1 when ASan is not enabled.
+   // As the function is always inlined, in those cases each function call should turn
+   // into a simple reference to gPageSize.
+-  return kMemoryToolStackGuardSizeScale * gPageSize;
++  // macOS can only protect 16 KB at a time; InitStack() aligns the region to that.
++  return RoundUp(kMemoryToolStackGuardSizeScale * gPageSize, 16 * KB);
+ }
+ 
+ inline ObjPtr<mirror::Object> Thread::DecodeJObject(jobject obj) const {
+diff --git a/art/runtime/thread.h b/art/runtime/thread.h
+index 8ce9854..0998620 100644
+--- a/art/runtime/thread.h
++++ b/art/runtime/thread.h
+@@ -28,6 +28,7 @@
+ #include "base/atomic.h"
+ #include "base/bit_field.h"
+ #include "base/bit_utils.h"
++#include "base/heap_base.h"
+ #include "base/locks.h"
+ #include "base/macros.h"
+ #include "base/pointer_size.h"
+@@ -1336,7 +1337,7 @@ class EXPORT Thread {
+   static mirror::Throwable* GetDeoptimizationException() {
+     // Note that the mirror::Throwable must be aligned to kObjectAlignment or else it cannot be
+     // represented by ObjPtr.
+-    return reinterpret_cast<mirror::Throwable*>(0x100);
++    return HeapAddress<mirror::Throwable>(0x100);
+   }
+ 
+   // Currently deoptimization invokes verifier which can trigger class loading

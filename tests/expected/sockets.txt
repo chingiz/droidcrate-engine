@@ -1,0 +1,99 @@
+seqpacket: cloexec                                   ok
+seqpacket: send three                                ok
+seqpacket: FIONREAD                                  ok
+seqpacket: peek                                      ok
+seqpacket: one at a time                             ok
+seqpacket: a short read drops the rest               ok
+seqpacket: MSG_TRUNC gives the real size             ok
+seqpacket: MSG_TRUNC is reported                     ok
+seqpacket: SO_TYPE                                   ok
+seqpacket: nothing there                             ok
+seqpacket: full in the end                           ok
+seqpacket: poll says so                              ok
+seqpacket: all came                                  ok
+seqpacket: poll says there is room                   ok
+seqpacket: send a descriptor                         ok
+seqpacket: it works                                  ok
+seqpacket: ignored descriptor                        ok
+seqpacket: end                                       ok
+seqpacket: EPIPE                                     ok
+dgram: two messages                                  ok
+dgram: they stay apart                               ok
+dgram: 4 KB                                          ok
+stream: write twice, read once                       ok
+stream: descriptor                                   ok
+stream: shutdown                                     ok
+abstract: bind and listen                            ok
+abstract: getsockname                                ok
+abstract: taken                                      ok
+SO_ACCEPTCONN                                        ok
+accept4                                              ok
+first words                                          ok
+SO_PEERCRED                                          ok
+   uid 1234 gid 2000
+the other side sees us                               ok
+the end                                              ok
+abstract: free again                                 ok
+abstract: nobody                                     ok
+path: nobody                                         ok
+path: bind                                           ok
+path: it's a socket                                  ok
+path: chmod, chown                                   ok
+path: getsockname                                    ok
+path: wrong type                                     ok
+path: connect                                        ok
+path: message                                        ok
+path: message with who                               ok
+SCM_CREDENTIALS                                      ok
+path: refused                                        ok
+path: still in use                                   ok
+2000 datagrams from 4 users                          ok
+sendto a path                                        ok
+recvfrom without a name                              ok
+   length 0
+tcp: options                                         ok
+tcp: listen                                          ok
+tcp: connect without waiting                         ok
+tcp: connected                                       ok
+tcp: 20 MB                                           ok
+tcp: refused                                         ok
+tcp6: listen for both                                ok
+tcp6: IPv4 gets in                                   ok
+tcp6: and is accepted                                ok
+udp                                                  ok
+SO_RCVTIMEO                                          ok
+SO_DOMAIN                                            ok
+not a socket                                         ok
+netlink: bind                                        ok
+netlink: ask for links                               ok
+netlink: lo and more                                 ok
+netlink: kernel events                               ok
+signalfd: nothing yet                                ok
+signalfd: a child ended                              ok
+signalfd: and can be collected                       ok
+signalfd: kill                                       ok
+waitid: leave it                                     ok
+waitid: take it                                      ok
+chown                                                ok
+setgid bit                                           ok
+xattr                                                ok
+xattr: only if new                                   ok
+pwritev                                              ok
+fallocate                                            ok
+statx                                                ok
+another user stays out                               ok
+its group may read                                   ok
+umask                                                ok
+/proc/self/comm                                      ok
+oom_score_adj                                        ok
+oom_score_adj reads back                             ok
+20,000 packets to a slow reader                      ok
+give a socket to another user                        ok
+is there a way to an address: connect, port 0        ok
+seal: size, later writers                            ok
+readers and the first writer go on                   ok
+no new writer                                        ok
+no other size                                        ok
+a new process group from both sides                  ok
+change user with a capability                        ok
+0 failed

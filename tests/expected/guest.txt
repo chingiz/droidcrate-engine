@@ -1,0 +1,103 @@
+16 threads, a mutex and thread-local data            ok
+2000 condition variable handovers                    ok
+a timed wait gives up on time                        ok
+300 detached threads, then a deep stack              ok
+the default action is reported                       ok
+raise runs a handler                                 ok
+a handler sees who sent it                           ok
+a blocked signal waits                               ok
+real-time signals                                    ok
+registers survive a storm of signals                 ok
+a null pointer write is SIGSEGV at that address      ok
+a write to read-only memory is SIGSEGV               ok
+a handler can change registers and continue          ok
+a bad pointer to a system call is EFAULT             ok
+a signal interrupts a read                           ok
+... unless it asked to restart                       ok
+fork: private and shared memory, exit code           ok
+a killed child reports the signal                    ok
+threads in a forked child                            ok
+a mutex shared by 4 processes                        ok
+exec keeps arguments and environment                 ok
+dropped memory reads as zero                         ok
+a 4 KB hole leaves its neighbours alone              ok
+... and can be filled again, with zeroes             ok
+a file mapped from a 4 KB offset                     ok
+growing a mapping keeps its content                  ok
+malloc and free                                      ok
+create, write, seek, read, stat                      ok
+creating it again fails                              ok
+symbolic links                                       ok
+/proc/self/fd names the file                         ok
+flags read back                                      ok
+rename replaces, unlink removes                      ok
+the working directory                                ok
+reading a directory twice                            ok
+wait for a signal that was ignored but blocked       ok
+waiting for a signal times out                       ok
+another thread sends the signal                      ok
+wait for a child's signal                            ok
+an ignored signal does nothing once unblocked        ok
+a finished child doesn't cut a sleep short           ok
+memory file                                          ok
+run code written through another view                ok
+a child process shares that memory                   ok
+memory barriers are there                            ok
+16 threads, a mutex and thread-local data            ok
+2000 condition variable handovers                    ok
+a timed wait gives up on time                        ok
+300 detached threads, then a deep stack              ok
+read memory by address                               ok
+bad addresses are refused                            ok
+unlink refuses a folder                              ok
+/proc/self is a link                                 ok
+the first thread's stack                             ok
+an event counter starts with its value               ok
+an empty one has nothing to read                     ok
+it adds up                                           ok
+bad sizes and values                                 ok
+30,000 writes before anyone reads                    ok
+a forked child has the same counter                  ok
+so has a copy                                        ok
+reading waits for a write                            ok
+and its flags are right                              ok
+a semaphore counts down                              ok
+a timer that hasn't gone off                         ok
+knows how long is left                               ok
+goes off on time                                     ok
+once                                                 ok
+a repeating timer counts                             ok
+and goes on                                          ok
+until it is stopped                                  ok
+a time of day, and waiting for it                    ok
+epoll on a pipe                                      ok
+tells every time while there is data                 ok
+or once, if asked                                    ok
+until there is more                                  ok
+one shot                                             ok
+again after a change                                 ok
+quiet when it is empty                               ok
+room to write                                        ok
+errors: 17 2 2 9 22 1 22
+the writer is gone, but not its data                 ok
+now everything is read                               ok
+a closed file is forgotten                           ok
+its number can be used again                         ok
+events and timers in it                              ok
+both kinds of news together                          ok
+a timer wakes it                                     ok
+an epoll in an epoll                                 ok
+agrees when it is quiet again                        ok
+another thread's write wakes it                      ok
+it gives up on time                                  ok
+a signal interrupts it, whatever its flags           ok
+it works in a forked child                           ok
+200 at once                                          ok
+root can choose its groups                           ok
+and become someone else                              ok
+who can switch between their own                     ok
+but not to others                                    ok
+a new file is theirs from the first moment           ok
+a new folder too                                     ok
+uid=1000(system) gid=2000(shell) groups=2000(shell),9,1005(audio),3003(inet)
+load a library at run time                           ok

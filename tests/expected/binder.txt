@@ -1,0 +1,78 @@
+no context manager                   DEAD_REPLY
+protocol version                                             ok
+there can only be one context manager                        ok
+an unknown request                                           ok
+the buffer can't be mapped for writing                       ok
+the buffer can't be mapped twice                             ok
+a call and its reply                                         ok
+the reply is in the mapped buffer                            ok
+  got                                COMPLETE REPLY
+an empty call                                                ok
+an odd size                                                  ok
+the server knows who called                                  ok
+reply: sender pid 0, uid 0, flags 0, code 0
+call to an unknown handle            FAILED_REPLY
+extended error: 0, command FAILED_REPLY, param -22
+freeing a wrong buffer is ignored                            ok
+a reference to an unknown handle is ignored                  ok
+an unknown command                                           ok
+reading without waiting                                      ok
+another user calls: pid right, uid 2000
+an object arrives as a handle                                ok
+  sender got                         INCREFS ACQUIRE COMPLETE REPLY
+the server calls it back while we wait                       ok
+  got                                COMPLETE TRANSACTION (for 1000/c001) COMPLETE REPLY
+our object comes home as itself                              ok
+references: result 0, strong 1, weak 0
+the same object gets the same handle                         ok
+another object gets the next handle                          ok
+  got                                COMPLETE REPLY INCREFS ACQUIRE COMPLETE REPLY
+the server lets go of both           COMPLETE REPLY RELEASE DECREFS RELEASE DECREFS
+sending a handle we don't have       FAILED_REPLY
+sending an unknown kind of object    FAILED_REPLY
+an object outside the data           FAILED_REPLY
+one-way calls don't wait                                     ok
+  got                                COMPLETE COMPLETE COMPLETE COMPLETE COMPLETE COMPLETE COMPLETE COMPLETE COMPLETE COMPLETE
+they arrive in order                                         ok
+the server writes into our pipe                              ok
+and has closed its copy                                      ok
+the server gives us a file                                   ok
+it stays open when the reply is freed                        ok
+a file we said we don't accept       COMPLETE FAILED_REPLY
+sending a file that isn't open       FAILED_REPLY
+200 KB                               COMPLETE REPLY right
+900 KB                               COMPLETE REPLY right
+1100 KB                              FAILED_REPLY
+calls of 100 KB until the server's buffer is full: 10
+freed 10
+one-way calls get half of it: 5
+freed 5
+and there is room again              COMPLETE REPLY
+  got                                COMPLETE REPLY
+data in several pieces, with pointers between them           ok
+an array of files                                            ok
+closed when its buffer is freed                              ok
+a call between two clients                                   ok
+cookie dead, its owner is killed                 DEAD_BINDER
+a call to it now                     DEAD_REPLY
+stop watching                        CLEAR_DONE
+watch something already dead         DEAD_BINDER
+watch, then stop watching            CLEAR_DONE
+nothing to read yet                                          ok
+wait with epoll                                              ok
+another process calls and epoll tells                        ok
+poll agrees                                                  ok
+the call is answered                                         ok
+nothing left to read                                         ok
+a thread's first request never waits                         ok
+a signal interrupts waiting                                  ok
+a call goes on after a signal                                ok
+20,000 calls under constant signals                          ok
+eight calls at once, served by a pool that grows             ok
+24 threads in 6 processes, 9,600 calls                       ok
+the same with half of them killed on the way                 ok
+the server leaves when asked                                 ok
+the server's thread leaves during a call COMPLETE DEAD_REPLY
+the server dies during a call        COMPLETE DEAD_REPLY
+a call when it is gone               DEAD_REPLY
+a new server can take over                                   ok

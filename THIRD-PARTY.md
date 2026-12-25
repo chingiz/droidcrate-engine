@@ -1,0 +1,70 @@
+# Third-party components
+
+droidcrate-engine itself is under its own [license](LICENSE). What is listed here isn't: it is other people's work, or made
+from it, and you may use, copy and pass it on under the licenses named here.
+
+## Android's runtime
+
+`art/droidcrate.patch` changes files of the Android Open Source Project (Apache-2.0), VIXL (BSD 3-clause) and OpenJDK
+(GPL version 2 with the Classpath exception). The changes are under the same licenses as the files they change. The rest of
+`art/`, outside `art/prebuilt/`, is under the Apache-2.0 license too.
+
+The files in `art/prebuilt/` are the result: Android's runtime (ART) and its compiler `dex2oat64`, built from Google's
+source for Android 15 (tag `android-15.0.0_r36`) with that patch, so that they run on macOS:
+
+| Files | Made from | License |
+| --- | --- | --- |
+| `libart.so`, `libartbase.so`, `libdexfile.so`, `libprofile.so`, `libadbconnection.so`, `dex2oat64` | Android Open Source Project: ART, libziparchive and the headers of other parts | [Apache-2.0](art/prebuilt/licenses/Apache-2.0.txt) |
+| `libart.so`, `dex2oat64` also contain | VIXL, Copyright 2014-2020 VIXL authors | BSD 3-clause, below |
+| `libartbase.so` also contains | TinyXML-2, by Lee Thomason (www.grinninglizard.com) | zlib, below |
+| `libart.so` also contains | dlmalloc, by Doug Lea | public domain |
+| `libopenjdkjvm.so`, `libopenjdkjvmti.so` | ART's implementation of OpenJDK's `jvm.h` and `jvmti.h`, Copyright Oracle and the Android Open Source Project | [GPL version 2 with the Classpath exception](art/prebuilt/licenses/GPL-2.0-with-classpath-exception.txt), [notices](art/prebuilt/LICENSE.openjdk) |
+
+All of them were changed from the originals in December 2026 and are stripped of debug information. The complete source
+of the two files under the GPL, and what is needed to build them, is in [openjdk-source/](openjdk-source/README.md).
+
+## The camera
+
+`camera/` is droidcrate's camera for Android, under the [Apache-2.0](camera/LICENSE) license. The built program contains
+code from the Android Open Source Project and LLVM's C++ library: see [camera/NOTICE](camera/NOTICE).
+
+## Android itself
+
+The setup downloads Android 15 as published by the [redroid](https://github.com/remote-android/redroid-doc) project. It
+isn't part of droidcrate-engine, and its files keep the licenses of their authors.
+
+## VIXL's license
+
+Copyright 2014-2020, VIXL authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this list of conditions and the following
+  disclaimer.
+- Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following
+  disclaimer in the documentation and/or other materials provided with the distribution.
+- Neither the name of ARM Limited nor the names of its contributors may be used to endorse or promote products derived
+  from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING,
+BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
+EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+## TinyXML-2's license
+
+This software is provided 'as-is', without any express or implied warranty. In no event will the authors be held liable
+for any damages arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose, including commercial applications, and to alter it
+and redistribute it freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If
+   you use this software in a product, an acknowledgment in the product documentation would be appreciated but is not
+   required.
+2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.

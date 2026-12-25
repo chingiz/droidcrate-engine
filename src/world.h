@@ -1,0 +1,95 @@
+// What all processes of one running Android share: who they are, their threads, and what is mounted where.
+// It is one file, `world` in the run folder, that every process maps.
+#pragma once
+#include "engine.h"
+
+#define MAX_PROCS 2048
+#define MAX_THREADS 65536
+#define MAX_MOUNTS 1024
+#define ARGS_SIZE PAGE
+
+// One process. It stays the same across execve.
+struct proc {
+    int pid;                     // macOS's number
+    int parent;                  // who forked it
+    uint64_t start;              // when, in microseconds; a number can be used again for another process
+    int trace;
+    uint32_t umask;
+    uint32_t uid[4], gid[4];     // real, effective, saved, for files
+    uint32_t groups[MAX_GROUPS], ngroups;
+    uint64_t caps;
+    int oom_adj;
+    int ns;                      // init uses two views of /apex and /linkerconfig, one for early services
+    bool own_mounts;             // it asked for a private view of the mounts, and what it changes there is ignored
+    bool dumpable;
+    int tracer;                  // it asked to be traced by this process
+    uint32_t args_len;           // its arguments, in the args page: /proc/PID/cmdline
+    char name[16];
+    char exe[512], cwd[1024], cgroup[256], label[128];
+};
+
+struct task { _Atomic int tid; int pid; char name[16]; };
+
+#define MAX_RULES 512
+struct mount {
+    uint32_t id;
+    bool bind;                   // `from` is an Android path that is shown here too; otherwise a macOS folder
+    int ns;                      // only for processes with this `ns`, plus 1; 0: for all
+    bool image;                  // Android's own files: read-only once Android runs
+    char at[256], from[768];
+    char type[16], device[256], options[128];
+};
+
+struct world {
+    char root[1024];             // Android's files
+    char image[512];             // the folder with the unpacked apexes, "" if they are already in place
+    char cache[512];             // where rewritten code is kept, see cache.c
+    uint32_t version;
+    _Atomic int init;            // the process Android knows as number 1
+    _Atomic int ending;          // Android wants a restart (1) or to stop (2)
+    bool booted;                 // started by `boot`: there are mounts, and Android's files are read-only
+    uint64_t started;            // when, CLOCK_MONOTONIC_RAW in ns
+    uint64_t started_wall;       // seconds since 1970
+    char boot_id[40];
+    _Atomic uint64_t quirks[8];     // where the functions of quirks.c are
+    _Atomic uint32_t programs[64];  // network filters that Android believes to run, by kind
+    int width, height;           // the screen
+    char trace_name[64];         // --trace-only: print the system calls of programs with this in their path
+    bool net_down;               // the network, see netlink.c
+    uint8_t net_prefix;
+    uint32_t net_address;
+    _Atomic uint32_t lock;
+    _Atomic uint32_t changes;    // odd while the mounts are being changed
+    _Atomic uint32_t mounts_n, next_id, next_file, next_ns;
+    uint64_t hashes[MAX_MOUNTS];
+    uint64_t maybe[64];          // a bit for each hash, to answer "nothing mounted here" quickly
+    struct rule { uint16_t len; uint8_t body[158]; } rules[MAX_RULES];  // which route is for whom: only kept, because netd deletes them until none is left
+    uint32_t rules_n;
+    struct mount mounts[MAX_MOUNTS];
+    _Atomic int pids[MAX_PROCS]; // 0: free
+    struct task tasks[MAX_THREADS];
+};
+extern struct world *world;
+extern struct proc *me;
+
+void world_open(const char *run, const char *root);  // root NULL: it exists already
+char *args_page(void);                               // ours, ARGS_SIZE bytes
+void world_lock(void);
+void shared_lock(_Atomic uint32_t *lock);
+void world_unlock(void);
+struct proc *proc_find(int host_pid);
+char *proc_args(struct proc *p);                     // map its args page for reading; proc_args_done() after
+void proc_args_done(char *args);
+void proc_after_fork(int parent);
+void proc_forked(int host_pid);                      // in the parent
+void proc_gone(int host_pid);
+bool in_group(uint32_t gid);
+int proc_list(int *pids, int max);                   // macOS numbers of everything alive
+void task_add(int tid, int host_pid, const char *name);
+void task_remove(int tid);
+struct task *task_find(int tid);
+void task_name(int tid, const char *name);
+
+// Android's process numbers: the same as macOS's, except that init is 1
+static inline int pid_in(int host) { return host && world && host == world->init ? 1 : host; }
+static inline int pid_out(int guest) { return guest == 1 && world->init ? world->init : guest; }

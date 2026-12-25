@@ -1,0 +1,616 @@
+$ toybox uname
+Linux
+exit 0
+$ uname -m
+aarch64
+exit 0
+$ ls /system/bin
+[
+abb
+abx
+abx2xml
+aconfigd-system
+acpi
+adevice_fingerprint
+aflags
+am
+apexd
+app_process
+app_process64
+appops
+appwidget
+arping
+atrace
+audioserver
+auditctl
+awk
+base64
+basename
+bc
+bcc
+blank_screen
+blkdiscard
+blkid
+blockdev
+bmgr
+bootanimation
+bootstat
+bootstrap
+boringssl_self_test64
+bpfloader
+brctl
+bu
+bugreport
+bugreport_procdump
+bugreportz
+bunzip2
+bzcat
+bzip2
+cal
+cameraserver
+cat
+chattr
+chcon
+chgrp
+chmod
+chown
+chroot
+chrt
+cksum
+clean_scratch_files
+clear
+cmd
+cmp
+comm
+content
+cp
+cpio
+cppreopts.sh
+cpu-target-features
+credstore
+cut
+date
+dd
+debuggerd
+defrag.f2fs
+device_config
+devmem
+df
+diff
+dirname
+disable-verity
+dmabuf_dump
+dmctl
+dmesg
+dmesgd
+dmuserd
+dnsmasq
+dos2unix
+dpm
+drmserver
+droidcrate-camera
+du
+dump.erofs
+dump.f2fs
+dumpstate
+dumpsys
+e2freefrag
+e2fsck
+e2fsdroid
+echo
+egrep
+enable-verity
+env
+ethtool
+evemu-record
+expand
+expr
+extra_free_kbytes.sh
+fallocate
+false
+fgrep
+file
+find
+flags_health_check
+flock
+fmt
+free
+fsck.erofs
+fsck.exfat
+fsck.f2fs
+fsck_msdos
+fsverity_init
+fsync
+gatekeeperd
+getconf
+getenforce
+getevent
+getfattr
+getopt
+getprop
+gpiodetect
+gpiofind
+gpioget
+gpioinfo
+gpioset
+gpu_counter_producer
+gpuservice
+grep
+groups
+gsi_tool
+gsid
+gunzip
+gzip
+head
+heapprofd
+hid
+hostname
+hw
+hwclock
+hwservicemanager
+i2cdetect
+i2cdump
+i2cget
+i2cset
+i2ctransfer
+iconv
+id
+idlcli
+idmap2
+idmap2d
+ifconfig
+ime
+incident
+incident-helper-cmd
+incident_helper
+incidentd
+init
+inotifyd
+input
+insmod
+install
+installd
+ionice
+iorenice
+iotop
+ip
+ip-wrapper-1.0
+ip6tables
+ip6tables-restore
+ip6tables-save
+ip6tables-wrapper-1.0
+iperf3
+iptables
+iptables-restore
+iptables-save
+iptables-wrapper-1.0
+iw
+kcmdlinectrl
+keystore2
+keystore_cli_v2
+kill
+killall
+layertracegenerator
+ld.mc
+ldd
+librank
+linker64
+linker_asan64
+linker_hwasan64
+llkd
+lmkd
+ln
+load_policy
+lockagent_crasher
+locksettings
+log
+logcat
+logcatd
+logd
+logger
+logname
+logpersist.cat
+logpersist.start
+logpersist.stop
+logwrapper
+losetup
+lpdump
+lpdumpd
+ls
+lsattr
+lshal
+lsmod
+lsof
+lspci
+lsusb
+make_f2fs
+md5sum
+mdnsd
+mediaextractor
+mediametrics
+mediaserver
+memeater
+microcom
+migrate_legacy_obb_data
+mini-keyctl
+misctrl
+mkdir
+mke2fs
+mkfifo
+mkfs.erofs
+mkfs.exfat
+mkfs.ext2
+mkfs.ext3
+mkfs.ext4
+mknod
+mkswap
+mktemp
+mm_events
+modinfo
+modprobe
+monkey
+more
+mount
+mountpoint
+mtectrl
+mv
+nc
+ndc
+ndc-wrapper-1.0
+netcat
+netd
+netstat
+netutils-wrapper-1.0
+newfs_msdos
+nice
+nl
+nohup
+nproc
+nsenter
+od
+odsign
+ot-cli-ftd
+ot-ctl
+paste
+patch
+perfetto
+pgrep
+pidof
+ping
+ping6
+pintool
+pkill
+pm
+pmap
+prefetch
+preloads_copy.sh
+preopt2cachename
+printenv
+printf
+printflags
+prng_seeder
+procrank
+profcollectctl
+profcollectd
+ps
+pwd
+readelf
+readlink
+realpath
+reboot
+record_binder
+recovery-persist
+remount
+renice
+requestsync
+resize.f2fs
+resize2fs
+restorecon
+rm
+rmdir
+rmmod
+rss_hwm_reset
+rtcwake
+run-as
+runcon
+sanitizer-status
+schedtest
+screencap
+screenrecord
+sdcard
+secdiscard
+secilc
+sed
+sendevent
+sensorservice
+seq
+service
+servicedispatcher
+servicemanager
+set-verity-state
+setenforce
+setfattr
+setprop
+setsid
+settaskprofile
+settings
+sfdo
+sgdisk
+sh
+sha1sum
+sha224sum
+sha256sum
+sha384sum
+sha512sum
+showmap
+simpleperf
+simpleperf_app_runner
+sleep
+sload_f2fs
+sm
+snapshotctl
+snapuserd
+sort
+split
+sqlite3
+ss
+start
+start_with_lockagent
+stat
+stop
+storaged
+strace
+strings
+stty
+surfaceflinger
+svc
+swapoff
+swapon
+sync
+sysctl
+tac
+tail
+tar
+taskset
+tc
+tc-wrapper-1.0
+tcpdump
+tee
+telecom
+test
+time
+timeout
+tombstoned
+toolbox
+top
+touch
+toybox
+tr
+traced
+traced_perf
+traced_probes
+tracepath
+tracepath6
+traceroute6
+tradeinmode
+trigger_perfetto
+true
+truncate
+tty
+tune2fs
+uclampset
+ueventd
+uiautomator
+uinput
+ulimit
+umount
+uname
+uncrypt
+uniq
+unix2dos
+unlink
+unshare
+unwind_info
+unwind_reg_info
+unwind_symbols
+unzip
+uprobestats
+uptime
+usbd
+usleep
+uudecode
+uuencode
+uuidgen
+vdc
+vi
+vintf
+virtual_camera
+vmstat
+vold
+vold_prepare_subdirs
+vr
+watch
+watchdogd
+wc
+which
+whoami
+wificond
+wm
+xargs
+xml2abx
+xxd
+yes
+zcat
+zipinfo
+ziptool
+exit 0
+$ ls -a /system/etc
+.
+..
+NOTICE.xml.gz
+aconfig_flags.pb
+audio_effects.xml
+boot-image.bprof
+boot-image.prof
+bpf
+build_flags.json
+cgroups.json
+classpaths
+compatconfig
+core.protolog.pb
+default_screenshot.png
+dirty-image-objects
+displayconfig
+event-log-tags
+font_fallback.xml
+fonts.xml
+fs_config_dirs
+fs_config_files
+fstab.postinstall
+ftrace_synthetic_events.conf
+gps_debug.conf
+group
+hosts
+init
+kernel
+libnfc-nci.conf
+linker.config.pb
+llndk.libraries.txt
+media_profiles_V1_0.dtd
+mke2fs.conf
+mkshrc
+motion_predictor_config.xml
+motion_predictor_model.tflite
+passwd
+perfetto
+permissions
+preloaded-classes
+protolog.conf.json.gz
+public.libraries.txt
+sanitizer.libraries.txt
+seccomp_policy
+security
+selinux
+sysconfig
+task_profiles.json
+ueventd.rc
+vintf
+xtables.lock
+exit 0
+$ ls -R /apex/com.android.runtime/lib64
+/apex/com.android.runtime/lib64:
+bionic
+ld-android.so
+libbase.so
+libc++.so
+libc_malloc_debug.so
+libc_malloc_hooks.so
+liblzma.so
+libprocinfo.so
+libunwindstack.so
+
+/apex/com.android.runtime/lib64/bionic:
+hwasan
+libc.so
+libclang_rt.hwasan-aarch64-android.so
+libdl.so
+libdl_android.so
+libm.so
+
+/apex/com.android.runtime/lib64/bionic/hwasan:
+libc.so
+exit 0
+$ toybox sha256sum /system/bin/toybox /system/lib64/libcrypto.so
+63a8e474dbfd14b4a6b5731adc7982d9e33ae4c713428ff92fcd32354746b3d1  /system/bin/toybox
+ed3032873dd743c153e3ae8a5737cd00e5624d63ead583694b68e0ba3abd7acb  /system/lib64/libcrypto.so
+exit 0
+$ toybox cat /system/etc/hosts | toybox wc
+      2       4      56
+exit 0
+$ cat /system/lib64/libc++.so | md5sum
+84680580c11de2f93d611d701b24e91c  -
+exit 0
+$ ls /system/lib64 | sort -r | head -5 | tr a-z A-Z
+SPATIALIZER-AIDL-CPP.SO
+SHARED-FILE-REGION-AIDL-CPP.SO
+SERVICE.INCREMENTAL.SO
+SERVER_CONFIGURABLE_FLAGS.SO
+PACKAGEMANAGER_AIDL-CPP.SO
+exit 0
+$ for i in 1 2 3; do echo "line $i"; done | grep -v 2 | sed s/line/row/
+row 1
+row 3
+exit 0
+$ (exit 3); echo $?; false || echo fallback; true && echo $((6 * 7))
+3
+fallback
+42
+exit 0
+$ cd /system/bin && pwd && ls -l sh | cut -c1-10 && readlink ls
+/system/bin
+-rwxr-xr-x
+toybox
+exit 0
+$ x=$(echo inner | tr a-z A-Z); echo "got $x"
+got INNER
+exit 0
+$ sh -c 'kill -TERM $$'; echo $?
+143
+exit 0
+$ seq 1 100000 | tail -1; seq 1 20 | xargs -n 5 echo
+100000
+1 2 3 4 5
+6 7 8 9 10
+11 12 13 14 15
+16 17 18 19 20
+exit 0
+$ find /system/etc -name '*.rc' | sort | head -20
+/system/etc/init/UprobeStats-platform.rc
+/system/etc/init/aconfigd.rc
+/system/etc/init/android.system.suspend-service.rc
+/system/etc/init/apexd.rc
+/system/etc/init/atrace.rc
+/system/etc/init/atrace_userdebug.rc
+/system/etc/init/audioserver.rc
+/system/etc/init/blank_screen.rc
+/system/etc/init/bootanim.rc
+/system/etc/init/bootstat-debug.rc
+/system/etc/init/bootstat.rc
+/system/etc/init/cameraserver.rc
+/system/etc/init/clean_scratch_files.rc
+/system/etc/init/cppreopts.rc
+/system/etc/init/credstore.rc
+/system/etc/init/dmesgd.rc
+/system/etc/init/drmserver.rc
+/system/etc/init/dumpstate.rc
+/system/etc/init/flags_health_check.rc
+/system/etc/init/gatekeeperd.rc
+exit 0
+$ cat /nonexistent; ls /nonexistent; echo $?
+cat: /nonexistent: No such file or directory
+ls: /nonexistent: No such file or directory
+1
+exit 0
+$ toybox printf '%05d %s\n' 42 done
+00042 done
+exit 0
+$ sleep 0.05 & wait $!; echo waited $?
+waited 0
+exit 0
+$ grep -c processor /system/etc/init/hw/init.rc; echo $?
+0
+1
+exit 0
+$ date -u -d @1700000000 +%Y-%m-%dT%H:%M:%S
+2023-11-14T22:13:20
+exit 0
+$ stat -c '%s %a %F' /system/bin/toybox /system/bin/ls
+577072 755 regular file
+6 777 symbolic link
+exit 0
+$ T=/data/local/tmp/dce.compare; mkdir $T && echo hi > $T/a && cp $T/a $T/b && mv $T/b $T/c && cat $T/c && ls $T && rm -r $T && ls -d $T
+hi
+a
+c
+ls: /data/local/tmp/dce.compare: No such file or directory
+exit 1

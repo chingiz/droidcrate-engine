@@ -1,0 +1,33 @@
+a library: loaded                                    ok
+a library: svc #0                                    ok
+a library: svc #0x1337                               ok
+getpid                                               ok
+svc with another number                              ok
+an error comes back as -errno                        ok
+an unknown call                                      ok
+registers and flags are left alone                   ok
+open and read this program                           ok
+/proc/self/maps names this program                   ok
+written, then made executable                        ok
+made writable again                                  ok
+changed, and executable again                        ok
+writable and executable at once                      ok
+  the changed page                                   ok
+  another page                                       ok
+  changed 200 times                                  ok
+  changed, then only executable                      ok
+mapped writable and executable                       ok
+  works                                              ok
+one view to write, one to run                        ok
+  works                                              ok
+  another page                                       ok
+a thread that never uses libc                        ok
+rt_sigaction with its own way back                   ok
+  tgkill                                             ok
+exit_group                                           ok
+kill                                                 ok
+nobody traces us                                     ok
+ptrace: trace me                                     ok
+ptrace: trace me, without libc                       ok
+ptrace: only once                                    ok
+0 failed

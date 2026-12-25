@@ -1,0 +1,8 @@
+rootfs/
+rootfs.tmp/
+build/
+.DS_Store
+art-src/
+art-src.tmp/
+rootfs.ready
+android.tar.gz

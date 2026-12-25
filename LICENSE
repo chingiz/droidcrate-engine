@@ -1,0 +1,81 @@
+droidcrate-engine personal use license
+Version 1, 25 December 2026
+
+Copyright (c) 2026 Chingiz Huseynzade
+
+This license covers droidcrate-engine: its source code, the program built from it, its scripts and its
+documentation ("the Software"). By using, copying or changing the Software you accept this license.
+
+
+1. What you may do
+
+You may, free of charge and on as many of your own computers as you like:
+
+  a) use the Software for personal use;
+  b) read its source code, and build and change it for personal use;
+  c) keep a copy or a fork of it on GitHub, and use that to offer changes to the original project.
+
+Personal use means that you, as an individual, use the Software for yourself: to try it out, to learn or study,
+for a hobby, or to work in your own time on apps and projects of your own, open-source ones included.
+
+What you make with the Software is yours. You may publish test results, benchmarks, screenshots and recordings.
+
+
+2. Everything else
+
+Any other use needs written permission from Chingiz Huseynzade first. This includes use for an employer, a client or
+an organization, passing the Software on to others in any way other than 1(c), and making it part of another product or
+service. You may always give others the address of the original project.
+
+You can ask at https://github.com/chingiz/droidcrate-engine/issues. That page is public, so don't write anything
+confidential there.
+
+
+3. Notices
+
+Keep this license and the copyright notices in every copy of the Software, changed or not. Mark changed copies as changed.
+
+
+4. Changes you offer
+
+If you offer a change to the original project, for example in a pull request, you confirm that you have the right to do
+that, and you allow Chingiz Huseynzade to use, change and publish it as part of the Software, under this or any other
+license.
+
+
+5. Other people's work
+
+These parts are not covered by this license. They have their own licenses, and nothing here limits the rights those give you:
+
+  a) art/, openjdk-source/ and camera/, as described in THIRD-PARTY.md;
+  b) Android itself. It isn't part of the Software. The setup downloads it to your computer, and you are responsible for
+     following the terms that apply to it.
+
+
+6. No warranty
+
+The Software is experimental. As far as the law allows, it is provided "as is", without warranties of any kind, express or
+implied, including those of merchantability, fitness for a particular purpose, title and non-infringement.
+
+
+7. Liability
+
+As far as the law allows, Chingiz Huseynzade isn't liable for any damage or loss that results from the Software or this
+license, whatever the legal basis. Nothing here excludes or limits liability, or rights that you have as a consumer,
+where the law doesn't allow that.
+
+
+8. End
+
+If you break this license and don't put that right within 14 days of being told, your rights under it end. You must then
+stop using the Software and delete your copies. Sections 3 to 7 stay in force.
+
+
+9. Law
+
+The law of the country in which Chingiz Huseynzade lives applies, without its rules on conflicts of laws. If you are a
+consumer, you keep the protection of the mandatory laws of the country in which you live. If part of this license isn't
+valid, the rest stays in force.
+
+Android is a trademark of Google LLC. Mac and macOS are trademarks of Apple Inc. The Software isn't made, sponsored or
+approved by either of them.

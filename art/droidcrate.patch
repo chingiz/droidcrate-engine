@@ -1,0 +1,2455 @@
+diff --git a/art/compiler/optimizing/code_generator_arm64.cc b/art/compiler/optimizing/code_generator_arm64.cc
+index 369d21a..c7ffe75 100644
+--- a/art/compiler/optimizing/code_generator_arm64.cc
++++ b/art/compiler/optimizing/code_generator_arm64.cc
+@@ -76,6 +76,7 @@ namespace arm64 {
+ using helpers::ARM64EncodableConstantOrRegister;
+ using helpers::ArtVixlRegCodeCoherentForRegSet;
+ using helpers::CPURegisterFrom;
++using helpers::DecodeReference;
+ using helpers::DRegisterFrom;
+ using helpers::FPRegisterFrom;
+ using helpers::HeapOperand;
+@@ -1961,6 +1962,9 @@ void CodeGeneratorARM64::LoadAcquire(HInstruction* instruction,
+ 
+   // TODO(vixl): Let the MacroAssembler handle MemOperand.
+   __ Add(temp_base, src.GetBaseRegister(), OperandFromMemOperand(src));
++  if (src.GetBaseBits() != 0u) {
++    __ Orr(temp_base, temp_base, src.GetBaseBits());
++  }
+   {
+     // Ensure that between load and MaybeRecordImplicitNullCheck there are no pools emitted.
+     MemOperand base = MemOperand(temp_base);
+@@ -2071,6 +2075,9 @@ void CodeGeneratorARM64::StoreRelease(HInstruction* instruction,
+   // TODO(vixl): Let the MacroAssembler handle this.
+   Operand op = OperandFromMemOperand(dst);
+   __ Add(temp_base, dst.GetBaseRegister(), op);
++  if (dst.GetBaseBits() != 0u) {
++    __ Orr(temp_base, temp_base, dst.GetBaseBits());
++  }
+   MemOperand base = MemOperand(temp_base);
+   // Ensure that between store and MaybeRecordImplicitNullCheck there are no pools emitted.
+   switch (type) {
+@@ -2916,7 +2923,7 @@ void InstructionCodeGeneratorARM64::VisitArrayGet(HArrayGet* instruction) {
+           int64_t adjusted_offset =
+               static_cast<int64_t>(count_offset) - static_cast<int64_t>(offset);
+           // Note that `adjusted_offset` is negative, so this will be a LDUR.
+-          __ Ldr(length, MemOperand(obj.X(), adjusted_offset));
++          __ Ldr(length, HeapOperand(obj, adjusted_offset));
+         } else {
+           __ Ldr(length, HeapOperand(obj, count_offset));
+         }
+@@ -4918,7 +4925,7 @@ void InstructionCodeGeneratorARM64::VisitInvokeInterface(HInvokeInterface* invok
+   }
+ 
+   __ Ldr(temp,
+-      MemOperand(temp, mirror::Class::ImtPtrOffset(kArm64PointerSize).Uint32Value()));
++      HeapOperand(temp.W(), mirror::Class::ImtPtrOffset(kArm64PointerSize).Uint32Value()));
+   uint32_t method_offset = static_cast<uint32_t>(ImTable::OffsetOfElement(
+       invoke->GetImtIndex(), kArm64PointerSize));
+   // temp = temp->GetImtEntryAt(method_offset);
+@@ -5006,6 +5013,7 @@ void CodeGeneratorARM64::LoadMethod(MethodLoadKind load_kind, Location temp, HIn
+       // Note: Boot image is in the low 4GiB and the entry is 32-bit, so emit a 32-bit load.
+       uint32_t boot_image_offset = GetBootImageOffset(invoke);
+       LoadBootImageRelRoEntry(WRegisterFrom(temp), boot_image_offset);
++      DecodeReference(GetVIXLAssembler(), XRegisterFrom(temp));  // An `ArtMethod*`, not an object.
+       break;
+     }
+     case MethodLoadKind::kAppImageRelRo: {
+@@ -5019,6 +5027,7 @@ void CodeGeneratorARM64::LoadMethod(MethodLoadKind load_kind, Location temp, HIn
+       vixl::aarch64::Label* ldr_label =
+           NewAppImageMethodPatch(invoke->GetResolvedMethodReference(), adrp_label);
+       EmitLdrOffsetPlaceholder(ldr_label, WRegisterFrom(temp), XRegisterFrom(temp));
++      DecodeReference(GetVIXLAssembler(), XRegisterFrom(temp));  // An `ArtMethod*`, not an object.
+       break;
+     }
+     case MethodLoadKind::kBssEntry: {
+@@ -5201,7 +5210,7 @@ void CodeGeneratorARM64::GenerateVirtualCall(
+   MaybeGenerateInlineCacheCheck(invoke, temp);
+ 
+   // temp = temp->GetMethodAt(method_offset);
+-  __ Ldr(temp, MemOperand(temp, method_offset));
++  __ Ldr(temp, HeapOperand(temp.W(), method_offset));
+   // lr = temp->GetEntryPoint();
+   __ Ldr(lr, MemOperand(temp, entry_point.SizeValue()));
+   {
+@@ -5831,6 +5840,7 @@ void InstructionCodeGeneratorARM64::VisitLoadClass(HLoadClass* cls) NO_THREAD_SA
+       __ Ldr(out, codegen_->DeduplicateJitClassLiteral(cls->GetDexFile(),
+                                                        cls->GetTypeIndex(),
+                                                        cls->GetClass()));
++      DecodeReference(GetVIXLAssembler(), out);  // The JIT keeps its roots next to the heap.
+       codegen_->GenerateGcRootFieldLoad(cls,
+                                         out_loc,
+                                         out.X(),
+@@ -5925,6 +5935,7 @@ void InstructionCodeGeneratorARM64::VisitLoadMethodType(HLoadMethodType* load) {
+       __ Ldr(out, codegen_->DeduplicateJitMethodTypeLiteral(load->GetDexFile(),
+                                                             load->GetProtoIndex(),
+                                                             load->GetMethodType()));
++      DecodeReference(GetVIXLAssembler(), out);  // The JIT keeps its roots next to the heap.
+       codegen_->GenerateGcRootFieldLoad(load,
+                                         out_loc,
+                                         out.X(),
+@@ -5959,7 +5970,7 @@ void LocationsBuilderARM64::VisitClearException(HClearException* clear) {
+ }
+ 
+ void InstructionCodeGeneratorARM64::VisitClearException([[maybe_unused]] HClearException* clear) {
+-  __ Str(wzr, GetExceptionTlsAddress());
++  __ Str(xzr, GetExceptionTlsAddress());  // All 64 bits: the pointer includes the base.
+ }
+ 
+ HLoadString::LoadKind CodeGeneratorARM64::GetSupportedLoadStringKind(
+@@ -6047,7 +6058,7 @@ void InstructionCodeGeneratorARM64::VisitLoadString(HLoadString* load) NO_THREAD
+       SlowPathCodeARM64* slow_path =
+           new (codegen_->GetScopedAllocator()) LoadStringSlowPathARM64(load);
+       codegen_->AddSlowPath(slow_path);
+-      __ Cbz(out.X(), slow_path->GetEntryLabel());
++      __ Cbz(out.W(), slow_path->GetEntryLabel());
+       __ Bind(slow_path->GetExitLabel());
+       codegen_->MaybeGenerateMarkingRegisterCheck(/* code= */ __LINE__);
+       return;
+@@ -6062,6 +6073,7 @@ void InstructionCodeGeneratorARM64::VisitLoadString(HLoadString* load) NO_THREAD
+       __ Ldr(out, codegen_->DeduplicateJitStringLiteral(load->GetDexFile(),
+                                                         load->GetStringIndex(),
+                                                         load->GetString()));
++      DecodeReference(GetVIXLAssembler(), out);  // The JIT keeps its roots next to the heap.
+       codegen_->GenerateGcRootFieldLoad(load,
+                                         out_loc,
+                                         out.X(),
+@@ -7138,6 +7150,12 @@ void CodeGeneratorARM64::GenerateFieldLoadWithBakerReadBarrier(HInstruction* ins
+       ? EncodeBakerReadBarrierAcquireData(src.GetBaseRegister().GetCode(), obj.GetCode())
+       : EncodeBakerReadBarrierFieldData(src.GetBaseRegister().GetCode(), obj.GetCode());
+ 
++  // Both the load and the thunk need addresses.
++  DecodeReference(GetVIXLAssembler(), obj);
++  if (!src.GetBaseRegister().Is(obj.X())) {
++    DecodeReference(GetVIXLAssembler(), src.GetBaseRegister());
++  }
++
+   {
+     ExactAssemblyScope guard(GetVIXLAssembler(),
+                              (kPoisonHeapReferences ? 4u : 3u) * vixl::aarch64::kInstructionSize);
+@@ -7252,6 +7270,7 @@ void CodeGeneratorARM64::GenerateArrayLoadWithBakerReadBarrier(HArrayGet* instru
+   }
+ 
+   uint32_t custom_data = EncodeBakerReadBarrierArrayData(temp.GetCode());
++  DecodeReference(GetVIXLAssembler(), temp);
+ 
+   {
+     ExactAssemblyScope guard(GetVIXLAssembler(),
+@@ -7372,11 +7391,11 @@ void InstructionCodeGeneratorARM64::VisitClassTableGet(HClassTableGet* instructi
+     uint32_t method_offset = mirror::Class::EmbeddedVTableEntryOffset(
+         instruction->GetIndex(), kArm64PointerSize).SizeValue();
+     __ Ldr(XRegisterFrom(locations->Out()),
+-           MemOperand(XRegisterFrom(locations->InAt(0)), method_offset));
++           HeapOperand(WRegisterFrom(locations->InAt(0)), method_offset));
+   } else {
+     uint32_t method_offset = static_cast<uint32_t>(ImTable::OffsetOfElement(
+         instruction->GetIndex(), kArm64PointerSize));
+-    __ Ldr(XRegisterFrom(locations->Out()), MemOperand(XRegisterFrom(locations->InAt(0)),
++    __ Ldr(XRegisterFrom(locations->Out()), HeapOperand(WRegisterFrom(locations->InAt(0)),
+         mirror::Class::ImtPtrOffset(kArm64PointerSize).Uint32Value()));
+     __ Ldr(XRegisterFrom(locations->Out()),
+            MemOperand(XRegisterFrom(locations->Out()), method_offset));
+@@ -7394,7 +7413,7 @@ MemOperand InstructionCodeGeneratorARM64::VecNEONAddress(
+ 
+   if (instruction->InputAt(1)->IsIntermediateAddressIndex()) {
+     DCHECK(!is_string_char_at);
+-    return MemOperand(base.X(), InputRegisterAt(instruction, 1).X());
++    return HeapOperand(base, InputRegisterAt(instruction, 1).X());
+   }
+ 
+   Location index = locations->InAt(1);
+@@ -7435,11 +7454,13 @@ SVEMemOperand InstructionCodeGeneratorARM64::VecSVEAddress(
+   size_t shift = ComponentSizeShiftWidth(size);
+ 
+   if (instruction->InputAt(0)->IsIntermediateAddress()) {
++    DecodeReference(GetVIXLAssembler(), base);
+     return SVEMemOperand(base.X(), XRegisterFrom(index), LSL, shift);
+   }
+ 
+   *scratch = temps_scope->AcquireSameSizeAs(base);
+   __ Add(*scratch, base, offset);
++  DecodeReference(GetVIXLAssembler(), *scratch);
+   return SVEMemOperand(scratch->X(), XRegisterFrom(index), LSL, shift);
+ }
+ 
+@@ -7591,6 +7612,7 @@ void CodeGeneratorARM64::CompileBakerReadBarrierThunk(Arm64Assembler& assembler,
+       temps.Exclude(ip0, ip1);
+       vixl::aarch64::Label return_label, not_marked, forwarding_address;
+       __ Cbz(root_reg, &return_label);
++      DecodeReference(assembler.GetVIXLAssembler(), root_reg);
+       MemOperand lock_word(root_reg.X(), mirror::Object::MonitorOffset().Int32Value());
+       __ Ldr(ip0.W(), lock_word);
+       __ Tbz(ip0.W(), LockWord::kMarkBitStateShift, &not_marked);
+diff --git a/art/compiler/optimizing/common_arm64.h b/art/compiler/optimizing/common_arm64.h
+index 5a51d2c..1e4887b 100644
+--- a/art/compiler/optimizing/common_arm64.h
++++ b/art/compiler/optimizing/common_arm64.h
+@@ -17,6 +17,7 @@
+ #ifndef ART_COMPILER_OPTIMIZING_COMMON_ARM64_H_
+ #define ART_COMPILER_OPTIMIZING_COMMON_ARM64_H_
+ 
++#include "base/heap_base.h"
+ #include "base/macros.h"
+ #include "code_generator.h"
+ #include "instruction_simplifier_shared.h"
+@@ -188,11 +189,28 @@ inline vixl::aarch64::SVEMemOperand SveStackOperandFrom(Location location) {
+   return vixl::aarch64::SVEMemOperand(vixl::aarch64::sp, location.GetStackIndex());
+ }
+ 
++// Makes the reference in `ref` an address (see base/heap_base.h). `HeapOperand()` below does this by
++// itself; this is for code that computes with addresses. Null becomes the heap's base, which faults.
++inline void DecodeReference(vixl::aarch64::MacroAssembler* masm,
++                            const vixl::aarch64::Register& ref) {
++  masm->Orr(ref.X(), ref.X(), ART_HEAP_BASE);
++}
++
++// The same, but null stays 0: for `Unsafe`, where null means that the offset is the whole address.
++inline void DecodeNullableReference(vixl::aarch64::MacroAssembler* masm,
++                                    const vixl::aarch64::Register& ref) {
++  vixl::aarch64::Label null;
++  masm->Mov(ref.W(), ref.W());  // Clears the upper half, which may have the base already.
++  masm->Cbz(ref.W(), &null);
++  DecodeReference(masm, ref);
++  masm->Bind(&null);
++}
++
+ inline vixl::aarch64::MemOperand HeapOperand(const vixl::aarch64::Register& base,
+                                                     size_t offset = 0) {
+   // A heap reference must be 32bit, so fit in a W register.
+   DCHECK(base.IsW());
+-  return vixl::aarch64::MemOperand(base.X(), offset);
++  return vixl::aarch64::MemOperand(base.X(), offset).WithBaseBits(ART_HEAP_BASE);
+ }
+ 
+ inline vixl::aarch64::MemOperand HeapOperand(const vixl::aarch64::Register& base,
+@@ -201,7 +219,8 @@ inline vixl::aarch64::MemOperand HeapOperand(const vixl::aarch64::Register& base
+                                                     unsigned shift_amount = 0) {
+   // A heap reference must be 32bit, so fit in a W register.
+   DCHECK(base.IsW());
+-  return vixl::aarch64::MemOperand(base.X(), regoffset, shift, shift_amount);
++  return vixl::aarch64::MemOperand(base.X(), regoffset, shift, shift_amount)
++      .WithBaseBits(ART_HEAP_BASE);
+ }
+ 
+ inline vixl::aarch64::MemOperand HeapOperand(const vixl::aarch64::Register& base,
+diff --git a/art/compiler/optimizing/intrinsics_arm64.cc b/art/compiler/optimizing/intrinsics_arm64.cc
+index 1974d75..925485a 100644
+--- a/art/compiler/optimizing/intrinsics_arm64.cc
++++ b/art/compiler/optimizing/intrinsics_arm64.cc
+@@ -56,6 +56,8 @@ namespace art HIDDEN {
+ namespace arm64 {
+ 
+ using helpers::CPURegisterFrom;
++using helpers::DecodeNullableReference;
++using helpers::DecodeReference;
+ using helpers::DRegisterFrom;
+ using helpers::HeapOperand;
+ using helpers::LocationFrom;
+@@ -784,6 +786,7 @@ static void GenUnsafeGet(HInvoke* invoke,
+     }
+   } else {
+     // Other cases.
++    DecodeNullableReference(codegen->GetVIXLAssembler(), base);
+     MemOperand mem_op;
+     if (offset_loc.IsConstant()) {
+       mem_op = MemOperand(base.X(), Int64FromLocation(offset_loc));
+@@ -1103,6 +1106,7 @@ static void GenUnsafePut(HInvoke* invoke,
+   Location offset = locations->InAt(kOffsetIndex);      // Long offset.
+   CPURegister value = InputCPURegisterOrZeroRegAt(invoke, kValueIndex);
+   CPURegister source = value;
++  DecodeNullableReference(masm, base);
+   MemOperand mem_op;
+   if (offset.IsConstant()) {
+     mem_op = MemOperand(base.X(), Int64FromLocation(offset));
+@@ -1565,6 +1569,7 @@ class ReadBarrierCasSlowPathARM64 : public SlowPathCodeARM64 {
+ 
+     // Recalculate the `tmp_ptr` from main path clobbered by the read barrier above.
+     __ Add(tmp_ptr, base_.X(), Operand(offset_));
++    DecodeReference(masm, tmp_ptr);
+ 
+     vixl::aarch64::Label mark_old_value;
+     GenerateCompareAndSet(arm64_codegen,
+@@ -1674,6 +1679,7 @@ static void GenUnsafeCas(HInvoke* invoke, DataType::Type type, CodeGeneratorARM6
+     old_value = temps.AcquireSameSizeAs(new_value);
+   }
+ 
++  DecodeNullableReference(masm, base);
+   __ Add(tmp_ptr, base.X(), Operand(offset));
+ 
+   GenerateCompareAndSet(codegen,
+@@ -1929,6 +1935,7 @@ static void GenUnsafeGetAndUpdate(HInvoke* invoke,
+     codegen->MaybeMarkGCCard(base, /*value=*/arg, new_value_can_be_null);
+   }
+ 
++  DecodeNullableReference(masm, base);
+   __ Add(tmp_ptr, base.X(), Operand(offset));
+   GenerateGetAndUpdate(codegen,
+                        get_and_update_op,
+@@ -2125,6 +2132,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringCompareTo(HInvoke* invoke) {
+   // Promote temp2 to an X reg, ready for LDR.
+   temp2 = temp2.X();
+ 
++  // Loading `count` above has already made addresses of `str` and `arg`.
++
+   // Loop to compare 4x16-bit characters at a time (ok because of string data alignment).
+   __ Bind(&loop);
+   __ Ldr(temp4, MemOperand(str.X(), temp1.X()));
+@@ -2200,6 +2209,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringCompareTo(HInvoke* invoke) {
+     // Adjust temp1 and temp2 from string pointers to data pointers.
+     __ Add(temp1, temp1, Operand(value_offset));
+     __ Add(temp2, temp2, Operand(value_offset));
++    DecodeReference(masm, temp1);
++    DecodeReference(masm, temp2);
+ 
+     // Complete the move of the compression flag.
+     __ Sub(temp0, temp0, Operand(temp3));
+@@ -2308,6 +2319,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringEquals(HInvoke* invoke) {
+   // Reference equality check, return true if same reference.
+   __ Cmp(str, arg);
+   __ B(&return_true, eq);
++  DecodeReference(masm, str);
++  DecodeReference(masm, arg);
+ 
+   if (!optimizations.GetArgumentIsString()) {
+     // Instanceof check for the argument by comparing class fields.
+@@ -2829,6 +2842,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringGetCharsNoCheck(HInvoke* invoke) {
+   __ Sub(num_chr, srcEnd, srcBegin);
+   // Early out for valid zero-length retrievals.
+   __ Cbz(num_chr, &done);
++  DecodeReference(masm, srcObj);
++  DecodeReference(masm, dstObj);
+ 
+   // dst address start to copy to.
+   __ Add(dst_ptr, dstObj, Operand(data_offset));
+@@ -3076,14 +3091,16 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopyChar(HInvoke* invoke) {
+ 
+   // If source and destination are the same, take the slow path. Overlapping copy regions must be
+   // copied in reverse and we can't know in all cases if it's needed.
+-  __ Cmp(src, dst);
++  __ Cmp(src.W(), dst.W());
+   __ B(slow_path->GetEntryLabel(), eq);
+ 
+   // Bail out if the source is null.
+-  __ Cbz(src, slow_path->GetEntryLabel());
++  __ Cbz(src.W(), slow_path->GetEntryLabel());
+ 
+   // Bail out if the destination is null.
+-  __ Cbz(dst, slow_path->GetEntryLabel());
++  __ Cbz(dst.W(), slow_path->GetEntryLabel());
++  DecodeReference(masm, src);
++  DecodeReference(masm, dst);
+ 
+   if (!length.IsConstant()) {
+     // Merge the following two comparisons into one:
+@@ -3307,12 +3324,12 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopy(HInvoke* invoke) {
+           // Checked when building locations.
+           DCHECK_GE(src_pos_constant, dest_pos_constant);
+         } else if (src_pos_constant < dest_pos_constant) {
+-          __ Cmp(src, dest);
++          __ Cmp(src.W(), dest.W());
+           __ B(intrinsic_slow_path->GetEntryLabel(), eq);
+         }
+       } else {
+         if (!optimizations.GetDestinationIsSource()) {
+-          __ Cmp(src, dest);
++          __ Cmp(src.W(), dest.W());
+           __ B(&conditions_on_positions_validated, ne);
+         }
+         __ Cmp(WRegisterFrom(dest_pos), src_pos_constant);
+@@ -3320,7 +3337,7 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopy(HInvoke* invoke) {
+       }
+     } else {
+       if (!optimizations.GetDestinationIsSource()) {
+-        __ Cmp(src, dest);
++        __ Cmp(src.W(), dest.W());
+         __ B(&conditions_on_positions_validated, ne);
+       }
+       __ Cmp(RegisterFrom(src_pos, invoke->InputAt(1)->GetType()),
+@@ -3333,13 +3350,15 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopy(HInvoke* invoke) {
+ 
+   if (!optimizations.GetSourceIsNotNull()) {
+     // Bail out if the source is null.
+-    __ Cbz(src, intrinsic_slow_path->GetEntryLabel());
++    __ Cbz(src.W(), intrinsic_slow_path->GetEntryLabel());
+   }
+ 
+   if (!optimizations.GetDestinationIsNotNull() && !optimizations.GetDestinationIsSource()) {
+     // Bail out if the destination is null.
+-    __ Cbz(dest, intrinsic_slow_path->GetEntryLabel());
++    __ Cbz(dest.W(), intrinsic_slow_path->GetEntryLabel());
+   }
++  DecodeReference(masm, src);
++  DecodeReference(masm, dest);
+ 
+   // We have already checked in the LocationsBuilder for the constant case.
+   if (!length.IsConstant()) {
+@@ -4051,6 +4070,7 @@ void IntrinsicCodeGeneratorARM64::VisitCRC32UpdateBytes(HInvoke* invoke) {
+     __ Add(ptr, array, array_data_offset);
+     __ Add(ptr, ptr, XRegisterFrom(offset));
+   }
++  DecodeReference(masm, ptr);
+ 
+   Register crc = WRegisterFrom(locations->InAt(0));
+   Register out = WRegisterFrom(locations->Out());
+@@ -5015,6 +5035,7 @@ static void GenerateVarHandleGet(HInvoke* invoke,
+     // The `target.offset` is a temporary, use it for field address.
+     Register tmp_ptr = target.offset.X();
+     __ Add(tmp_ptr, target.object.X(), target.offset.X());
++    DecodeReference(masm, tmp_ptr);
+     codegen->GenerateFieldLoadWithBakerReadBarrier(invoke,
+                                                    locations->Out(),
+                                                    target.object,
+@@ -5023,7 +5044,7 @@ static void GenerateVarHandleGet(HInvoke* invoke,
+                                                    use_load_acquire);
+     DCHECK(!byte_swap);
+   } else {
+-    MemOperand address(target.object.X(), target.offset.X());
++    MemOperand address = HeapOperand(target.object, target.offset.X());
+     CPURegister load_reg = out;
+     DataType::Type load_type = type;
+     UseScratchRegisterScope temps(masm);
+@@ -5153,7 +5174,7 @@ static void GenerateVarHandleSet(HInvoke* invoke,
+       GenerateReverseBytes(masm, value_type, source, temp);
+       source = temp;
+     }
+-    MemOperand address(target.object.X(), target.offset.X());
++    MemOperand address = HeapOperand(target.object, target.offset.X());
+     if (use_store_release) {
+       codegen->StoreRelease(invoke, value_type, source, address, /*needs_null_check=*/ false);
+     } else {
+@@ -5337,6 +5358,7 @@ static void GenerateVarHandleCompareAndSetOrExchange(HInvoke* invoke,
+     tmp_ptr = temps.AcquireX();
+   }
+   __ Add(tmp_ptr, target.object.X(), target.offset.X());
++  DecodeReference(masm, tmp_ptr);
+ 
+   // Move floating point values to scratch registers.
+   // Note that float/double CAS uses bitwise comparison, rather than the operator==.
+@@ -5665,6 +5687,7 @@ static void GenerateVarHandleGetAndUpdate(HInvoke* invoke,
+     tmp_ptr = temps.AcquireX();
+   }
+   __ Add(tmp_ptr, target.object.X(), target.offset.X());
++  DecodeReference(masm, tmp_ptr);
+ 
+   // The load/store type is never floating point.
+   DataType::Type load_store_type = is_fp
+diff --git a/art/compiler/optimizing/jit_patches_arm64.cc b/art/compiler/optimizing/jit_patches_arm64.cc
+index 193e913..107a49f 100644
+--- a/art/compiler/optimizing/jit_patches_arm64.cc
++++ b/art/compiler/optimizing/jit_patches_arm64.cc
+@@ -48,7 +48,8 @@ static void PatchJitRootUse(uint8_t* code,
+   uintptr_t address =
+       reinterpret_cast<uintptr_t>(roots_data) + index_in_table * sizeof(GcRoot<mirror::Object>);
+   uint8_t* data = code + literal_offset;
+-  reinterpret_cast<uint32_t*>(data)[0] = dchecked_integral_cast<uint32_t>(address);
++  reinterpret_cast<uint32_t*>(data)[0] =
++      static_cast<uint32_t>(address);  // The low half; see base/heap_base.h.
+ }
+ 
+ void JitPatchesARM64::EmitJitRootPatches(
+diff --git a/art/compiler/utils/arm64/jni_macro_assembler_arm64.cc b/art/compiler/utils/arm64/jni_macro_assembler_arm64.cc
+index 6916082..ce88b1a 100644
+--- a/art/compiler/utils/arm64/jni_macro_assembler_arm64.cc
++++ b/art/compiler/utils/arm64/jni_macro_assembler_arm64.cc
+@@ -16,6 +16,7 @@
+ 
+ #include "jni_macro_assembler_arm64.h"
+ 
++#include "base/heap_base.h"
+ #include "entrypoints/quick/quick_entrypoints.h"
+ #include "indirect_reference_table.h"
+ #include "jni/jni_env_ext.h"
+@@ -842,6 +843,7 @@ void Arm64JNIMacroAssembler::TestMarkBit(ManagedRegister m_ref,
+   Register ref = reg_x(m_ref.AsArm64().AsOverlappingXRegister());
+   UseScratchRegisterScope temps(asm_.GetVIXLAssembler());
+   Register scratch = temps.AcquireW();
++  ___ Orr(ref, ref, ART_HEAP_BASE);
+   ___ Ldr(scratch, MEM_OP(ref, mirror::Object::MonitorOffset().SizeValue()));
+   static_assert(LockWord::kMarkBitStateSize == 1u);
+   switch (cond) {
+diff --git a/art/dex2oat/dex2oat.cc b/art/dex2oat/dex2oat.cc
+index a8d3d93..878fdce 100644
+--- a/art/dex2oat/dex2oat.cc
++++ b/art/dex2oat/dex2oat.cc
+@@ -600,6 +600,7 @@ class Dex2Oat final {
+     if (end == option.c_str() || *end != '\0') {
+       Usage("Failed to parse hexadecimal value for option %s", option.data());
+     }
++    image_base_ |= kHeapBase;
+   }
+ 
+   bool VerifyProfileData() {
+@@ -2075,7 +2076,7 @@ class Dex2Oat final {
+       if (!IsBootImage()) {
+         DCHECK_EQ(image_base_, 0u);
+         gc::Heap* const heap = Runtime::Current()->GetHeap();
+-        image_base_ = heap->GetBootImagesStartAddress() + heap->GetBootImagesSize();
++        image_base_ = kHeapBase | (heap->GetBootImagesStartAddress() + heap->GetBootImagesSize());
+       }
+       VLOG(compiler) << "Image base=" << reinterpret_cast<void*>(image_base_);
+ 
+diff --git a/art/dex2oat/linker/image_writer.h b/art/dex2oat/linker/image_writer.h
+index 9364e09..1dba4e5 100644
+--- a/art/dex2oat/linker/image_writer.h
++++ b/art/dex2oat/linker/image_writer.h
+@@ -572,7 +572,7 @@ class ImageWriter final {
+   // Return true if `obj` is inside of a boot image space that we're compiling against.
+   // (Always false when compiling the boot image.)
+   ALWAYS_INLINE bool IsInBootImage(const void* obj) const {
+-    return reinterpret_cast<uintptr_t>(obj) - boot_image_begin_ < boot_image_size_;
++    return reinterpret_cast<uintptr_t>(obj) - (kHeapBase | boot_image_begin_) < boot_image_size_;
+   }
+ 
+   template <typename MirrorType>
+diff --git a/art/libartbase/base/casts.h b/art/libartbase/base/casts.h
+index 70a7035..fff8db8 100644
+--- a/art/libartbase/base/casts.h
++++ b/art/libartbase/base/casts.h
+@@ -25,6 +25,7 @@
+ 
+ #include <android-base/logging.h>
+ 
++#include "heap_base.h"
+ #include "stl_util_identity.h"
+ 
+ namespace art {
+@@ -163,7 +164,7 @@ inline Dest reinterpret_cast32(Source source) {
+   static_assert(std::is_pointer_v<Dest>, "Dest must be a pointer.");
+   // Check that we don't lose any non-0 bits here.
+   static_assert(sizeof(uintptr_t) >= sizeof(Source), "Expecting at least 32-bit pointers.");
+-  return reinterpret_cast<Dest>(static_cast<uintptr_t>(static_cast<uint32_t>(source)));
++  return HeapAddress<std::remove_pointer_t<Dest>>(static_cast<uint32_t>(source));
+ }
+ 
+ template <typename Dest, typename Source>
+@@ -172,7 +173,7 @@ inline Dest reinterpret_cast32(Source* ptr) {
+   static_assert(std::is_same_v<Dest, int32_t> || std::is_same_v<Dest, uint32_t>,
+                 "Dest must be int32_t or uint32_t.");
+   static_assert(sizeof(uintptr_t) >= sizeof(Dest), "Expecting at least 32-bit pointers.");
+-  return static_cast<Dest>(dchecked_integral_cast<uint32_t>(reinterpret_cast<uintptr_t>(ptr)));
++  return static_cast<Dest>(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ptr)));
+ }
+ 
+ }  // namespace art
+diff --git a/art/libartbase/base/globals.h b/art/libartbase/base/globals.h
+index 7348444..16a52ad 100644
+--- a/art/libartbase/base/globals.h
++++ b/art/libartbase/base/globals.h
+@@ -55,7 +55,7 @@ static constexpr size_t kMaxPageSize = kMinPageSize;
+ // this is the value to be used in images files for aligning contents to page size.
+ // However, it's temporarily set to 4096 now, to prevent dex2oat from creating sparse files.
+ // TODO(b/378794327): Fix this.
+-static constexpr size_t kElfSegmentAlignment = kMinPageSize;
++static constexpr size_t kElfSegmentAlignment = 16384;  // droidcrate-engine: a page on macOS
+ 
+ // Clion, clang analyzer, etc can falsely believe that "if (kIsDebugBuild)" always
+ // returns the same value. By wrapping into a call to another constexpr function, we force it
+@@ -136,7 +136,7 @@ static constexpr bool kHostStaticBuildEnabled = false;
+ inline ALWAYS_INLINE size_t GetPageSizeSlow() {
+   static_assert(kPageSizeAgnostic, "The dynamic version is only for page size agnostic build");
+ #ifdef __linux__
+-  static const size_t page_size = sysconf(_SC_PAGE_SIZE);
++  static constexpr size_t page_size = 16384;  // droidcrate-engine: macOS's, whatever Android believes
+ #else
+   static const size_t page_size = 4096;
+ #endif
+diff --git a/art/libartbase/base/heap_base.h b/art/libartbase/base/heap_base.h
+new file mode 100644
+index 0000000..5009b9a
+--- /dev/null
++++ b/art/libartbase/base/heap_base.h
+@@ -0,0 +1,40 @@
++// droidcrate-engine: where the 4 GB that holds ART's heap starts.
++//
++// ART keeps references to objects in 32 bits, which normally means the heap lies below 4 GB. macOS
++// gives 64-bit Arm programs no memory there, so the heap starts at 1 << 39 instead. A reference is
++// still the low 32 bits of the address, and null is still 0. Because the base is a single bit:
++//   - address -> reference: keep the low 32 bits
++//   - reference -> address: "orr reg, reg, #ART_HEAP_BASE", one instruction, harmless when repeated
++// In compiled code and assembly only the low 32 bits of a register that holds a reference count; it
++// is made an address just before it is used as one, and C++ code called from there does the same
++// with FromManaged(). Used as an address, a null reference is the base itself. Nothing is ever
++// mapped there, so ART's null checks by page fault keep working.
++#ifndef ART_LIBARTBASE_BASE_HEAP_BASE_H_
++#define ART_LIBARTBASE_BASE_HEAP_BASE_H_
++
++#define ART_HEAP_BASE 0x8000000000
++
++#ifndef __ASSEMBLER__
++#include <stddef.h>
++#include <stdint.h>
++
++namespace art {
++
++static constexpr uintptr_t kHeapBase = ART_HEAP_BASE;
++
++// The address for a 32-bit reference (or image address); null stays null.
++template <typename T>
++static inline T* HeapAddress(uint32_t ref) {
++  return ref == 0u ? nullptr : reinterpret_cast<T*>(kHeapBase | ref);
++}
++
++// The same for a pointer argument or result that came from compiled code or assembly.
++template <typename T>
++static inline T* FromManaged(T* ref) {
++  return HeapAddress<T>(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref)));
++}
++
++}  // namespace art
++#endif  // __ASSEMBLER__
++
++#endif  // ART_LIBARTBASE_BASE_HEAP_BASE_H_
+diff --git a/art/libartbase/base/mem_map.cc b/art/libartbase/base/mem_map.cc
+index 5c78561..2cb02e9 100644
+--- a/art/libartbase/base/mem_map.cc
++++ b/art/libartbase/base/mem_map.cc
+@@ -97,7 +97,8 @@ size_t MemMap::page_size_ = 0;
+ // Handling mem_map in 32b address range for 64b architectures that do not support MAP_32BIT.
+ 
+ // The regular start of memory allocations. The first 64KB is protected by SELinux.
+-static constexpr uintptr_t LOW_MEM_START = 64 * KB;
++static constexpr uintptr_t LOW_MEM_START = kHeapBase + 64 * KB;
++static constexpr uintptr_t LOW_MEM_END = kHeapBase + 4 * GB;
+ 
+ // Generate random starting position.
+ // To not interfere with image position, take the image's address and only place it below. Current
+@@ -268,7 +269,8 @@ void* MemMap::TryMemMapLow4GB(void* ptr,
+   if (actual != MAP_FAILED) {
+     // Since we didn't use MAP_FIXED the kernel may have mapped it somewhere not in the low
+     // 4GB. If this is the case, unmap and retry.
+-    if (reinterpret_cast<uintptr_t>(actual) + page_aligned_byte_count >= 4 * GB) {
++    if (reinterpret_cast<uintptr_t>(actual) < LOW_MEM_START ||
++        reinterpret_cast<uintptr_t>(actual) + page_aligned_byte_count >= LOW_MEM_END) {
+       TargetMUnmap(actual, page_aligned_byte_count);
+       actual = MAP_FAILED;
+     }
+@@ -1090,7 +1092,7 @@ void* MemMap::MapInternalArtLow4GBAllocator(size_t length,
+   bool first_run = true;
+ 
+   std::lock_guard<std::mutex> mu(*mem_maps_lock_);
+-  for (uintptr_t ptr = next_mem_pos_; ptr < 4 * GB; ptr += GetPageSize()) {
++  for (uintptr_t ptr = next_mem_pos_; ptr < LOW_MEM_END; ptr += GetPageSize()) {
+     // Use gMaps as an optimization to skip over large maps.
+     // Find the first map which is address > ptr.
+     auto it = gMaps->upper_bound(reinterpret_cast<void*>(ptr));
+@@ -1121,7 +1123,7 @@ void* MemMap::MapInternalArtLow4GBAllocator(size_t length,
+       return actual;
+     }
+ 
+-    if (4U * GB - ptr < length) {
++    if (LOW_MEM_END - ptr < length) {
+       // Not enough memory until 4GB.
+       if (first_run) {
+         // Try another time from the bottom;
+@@ -1184,9 +1186,9 @@ void* MemMap::MapInternal(void* addr,
+   // 4GB.
+   if (low_4gb && (
+       // Start out of bounds.
+-      (reinterpret_cast<uintptr_t>(addr) >> 32) != 0 ||
++      (addr != nullptr && ((reinterpret_cast<uintptr_t>(addr) ^ kHeapBase) >> 32) != 0) ||
+       // End out of bounds. For simplicity, this will fail for the last page of memory.
+-      ((reinterpret_cast<uintptr_t>(addr) + length) >> 32) != 0)) {
++      (((reinterpret_cast<uintptr_t>(addr) & ~kHeapBase) + length) >> 32) != 0)) {
+     LOG(ERROR) << "The requested address space (" << addr << ", "
+                << reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(addr) + length)
+                << ") cannot fit in low_4gb";
+diff --git a/art/libartbase/base/utils.h b/art/libartbase/base/utils.h
+index 4b86651..e1d757d 100644
+--- a/art/libartbase/base/utils.h
++++ b/art/libartbase/base/utils.h
+@@ -28,6 +28,7 @@
+ 
+ #include "casts.h"
+ #include "globals.h"
++#include "heap_base.h"
+ #include "macros.h"
+ #include "pointer_size.h"
+ 
+@@ -39,7 +40,7 @@ namespace art {
+ 
+ static inline uint32_t PointerToLowMemUInt32(const void* p) {
+   uintptr_t intp = reinterpret_cast<uintptr_t>(p);
+-  DCHECK_LE(intp, 0xFFFFFFFFU);
++  DCHECK_LE(intp & ~kHeapBase, 0xFFFFFFFFU);
+   return intp & 0xFFFFFFFFU;
+ }
+ 
+diff --git a/art/openjdkjvm/OpenjdkJvm.cc b/art/openjdkjvm/OpenjdkJvm.cc
+index c0f874f..e1ed7df 100644
+--- a/art/openjdkjvm/OpenjdkJvm.cc
++++ b/art/openjdkjvm/OpenjdkJvm.cc
+@@ -29,6 +29,8 @@
+  * questions.
+  */
+ 
++// Changed for droidcrate-engine in December 2026: the functions keep their plain C names (extern "C" below).
++
+ /*
+  * Services that OpenJDK expects the VM to provide.
+  */
+@@ -65,6 +67,9 @@
+ #include "thread_list.h"
+ #include "verify_object.h"
+ 
++// droidcrate-engine: libopenjdk.so looks these up by their plain C names.
++extern "C" {
++
+ #undef LOG_TAG
+ #define LOG_TAG "artopenjdk"
+ 
+@@ -486,3 +491,5 @@ JNIEXPORT __attribute__((noreturn))  void JVM_Halt(jint code) {
+ JNIEXPORT jboolean JVM_IsNaN(jdouble d) {
+   return isnan(d);
+ }
++
++}  // extern "C"
+diff --git a/art/runtime/arch/arm64/asm_support_arm64.S b/art/runtime/arch/arm64/asm_support_arm64.S
+index ae96530..4899306 100644
+--- a/art/runtime/arch/arm64/asm_support_arm64.S
++++ b/art/runtime/arch/arm64/asm_support_arm64.S
+@@ -18,6 +18,7 @@
+ #define ART_RUNTIME_ARCH_ARM64_ASM_SUPPORT_ARM64_S_
+ 
+ #include "asm_support_arm64.h"
++#include "base/heap_base.h"
+ #include "interpreter/cfi_asm_support.h"
+ 
+ // Define special registers.
+@@ -104,6 +105,12 @@
+     END \name
+ .endm
+ 
++// Turn the 32-bit heap reference in xReg into an address (base/heap_base.h). Null becomes the base,
++// where nothing is mapped, so test for null on the W register or let the access fault.
++.macro HEAP_ADDR xReg
++    orr \xReg, \xReg, #ART_HEAP_BASE
++.endm
++
+ // Macro to poison (negate) the reference for heap poisoning.
+ .macro POISON_HEAP_REF rRef
+ #ifdef USE_HEAP_POISONING
+@@ -436,12 +443,13 @@
+ .endm
+ 
+ // Locking is needed for both managed code and JNI stubs.
+-.macro LOCK_OBJECT_FAST_PATH obj, slow_lock, can_be_null
++.macro LOCK_OBJECT_FAST_PATH obj, wobj, slow_lock, can_be_null
+     // Use scratch registers x8-x11 as temporaries.
+     ldr    w9, [xSELF, #THREAD_ID_OFFSET]
+     .if \can_be_null
+-        cbz    \obj, \slow_lock
++        cbz    \wobj, \slow_lock
+     .endif
++    HEAP_ADDR \obj
+                                       // Exclusive load/store has no immediate anymore.
+     add    x8, \obj, #MIRROR_OBJECT_LOCK_WORD_OFFSET
+ 1:
+@@ -469,12 +477,13 @@
+ .endm
+ 
+ // Unlocking is needed for both managed code and JNI stubs.
+-.macro UNLOCK_OBJECT_FAST_PATH obj, slow_unlock, can_be_null
++.macro UNLOCK_OBJECT_FAST_PATH obj, wobj, slow_unlock, can_be_null
+     // Use scratch registers x8-x11 as temporaries.
+     ldr    w9, [xSELF, #THREAD_ID_OFFSET]
+     .if \can_be_null
+-        cbz    \obj, \slow_unlock
++        cbz    \wobj, \slow_unlock
+     .endif
++    HEAP_ADDR \obj
+                                       // Exclusive load/store has no immediate anymore.
+     add    x8, \obj, #MIRROR_OBJECT_LOCK_WORD_OFFSET
+ 1:
+diff --git a/art/runtime/arch/arm64/fault_handler_arm64.cc b/art/runtime/arch/arm64/fault_handler_arm64.cc
+index a09872a..098f5f0 100644
+--- a/art/runtime/arch/arm64/fault_handler_arm64.cc
++++ b/art/runtime/arch/arm64/fault_handler_arm64.cc
+@@ -64,6 +64,11 @@ uintptr_t FaultManager::GetFaultSp(void* context) {
+ 
+ bool NullPointerHandler::Action([[maybe_unused]] int sig, siginfo_t* info, void* context) {
+   uintptr_t fault_address = reinterpret_cast<uintptr_t>(info->si_addr);
++  // A null reference used as an address is the heap's base.
++  if (fault_address < kHeapBase) {
++    return false;
++  }
++  fault_address -= kHeapBase;
+   if (!IsValidFaultAddress(fault_address)) {
+     return false;
+   }
+diff --git a/art/runtime/arch/arm64/jni_entrypoints_arm64.S b/art/runtime/arch/arm64/jni_entrypoints_arm64.S
+index 2b0a214..8eac350 100644
+--- a/art/runtime/arch/arm64/jni_entrypoints_arm64.S
++++ b/art/runtime/arch/arm64/jni_entrypoints_arm64.S
+@@ -328,7 +328,7 @@ JNI_SAVE_RETURN_VALUE_TRAMPOLINE art_jni_monitored_method_end, artJniMonitoredMe
+      *     All argument registers need to be preserved.
+      */
+ ENTRY art_jni_lock_object
+-    LOCK_OBJECT_FAST_PATH x15, art_jni_lock_object_no_inline, /*can_be_null*/ 0
++    LOCK_OBJECT_FAST_PATH x15, w15, art_jni_lock_object_no_inline, /*can_be_null*/ 0
+ END art_jni_lock_object
+ 
+     /*
+@@ -380,7 +380,7 @@ END art_jni_lock_object_no_inline
+      *     Return registers r0 and d0 need to be preserved.
+      */
+ ENTRY art_jni_unlock_object
+-    UNLOCK_OBJECT_FAST_PATH x15, art_jni_unlock_object_no_inline, /*can_be_null*/ 0
++    UNLOCK_OBJECT_FAST_PATH x15, w15, art_jni_unlock_object_no_inline, /*can_be_null*/ 0
+ END art_jni_unlock_object
+ 
+     /*
+diff --git a/art/runtime/arch/arm64/quick_entrypoints_arm64.S b/art/runtime/arch/arm64/quick_entrypoints_arm64.S
+index 1302b5b..c5f7770 100644
+--- a/art/runtime/arch/arm64/quick_entrypoints_arm64.S
++++ b/art/runtime/arch/arm64/quick_entrypoints_arm64.S
+@@ -860,7 +860,7 @@ END art_quick_do_long_jump
+      * x0 holds the possibly null object to lock.
+      */
+ ENTRY art_quick_lock_object
+-    LOCK_OBJECT_FAST_PATH x0, art_quick_lock_object_no_inline, /*can_be_null*/ 1
++    LOCK_OBJECT_FAST_PATH x0, w0, art_quick_lock_object_no_inline, /*can_be_null*/ 1
+ END art_quick_lock_object
+ 
+     /*
+@@ -884,7 +884,7 @@ END art_quick_lock_object_no_inline
+      * x0 holds the possibly null object to unlock.
+      */
+ ENTRY art_quick_unlock_object
+-    UNLOCK_OBJECT_FAST_PATH x0, art_quick_unlock_object_no_inline, /*can_be_null*/ 1
++    UNLOCK_OBJECT_FAST_PATH x0, w0, art_quick_unlock_object_no_inline, /*can_be_null*/ 1
+ END art_quick_unlock_object
+ 
+     /*
+@@ -911,7 +911,7 @@ END art_quick_unlock_object_no_inline
+     .extern artThrowClassCastExceptionForObject
+ ENTRY art_quick_check_instance_of
+     // Type check using the bit string passes null as the target class. In that case just throw.
+-    cbz x1, .Lthrow_class_cast_exception_for_bitstring_check
++    cbz w1, .Lthrow_class_cast_exception_for_bitstring_check
+ 
+     // Store arguments and link register
+     // Stack needs to be 16B aligned on calls.
+@@ -975,6 +975,7 @@ END art_quick_check_instance_of
+ #ifdef USE_READ_BARRIER
+ #ifdef USE_BAKER_READ_BARRIER
+ .macro BAKER_RB_CHECK_GRAY_BIT_AND_LOAD wDest, xObj, offset, gray_slow_path_label
++    HEAP_ADDR \xObj
+     ldr wIP0, [\xObj, #MIRROR_OBJECT_LOCK_WORD_OFFSET]
+     tbnz wIP0, #LOCK_WORD_READ_BARRIER_STATE_SHIFT, \gray_slow_path_label
+     // False dependency to avoid needing load/load fence.
+@@ -984,6 +985,7 @@ END art_quick_check_instance_of
+ .endm
+ 
+ .macro BAKER_RB_LOAD_AND_MARK wDest, xObj, offset, mark_function
++    HEAP_ADDR \xObj
+     ldr \wDest, [\xObj, #\offset]                      // Heap reference = 32b; zero-extends to xN.
+     UNPOISON_HEAP_REF \wDest
+     // Save LR in a register preserved by `art_quick_read_barrier_mark_regNN`
+@@ -1024,7 +1026,9 @@ END art_quick_check_instance_of
+ #endif  // USE_READ_BARRIER
+ 
+ ENTRY art_quick_aput_obj
+-    cbz x2, .Laput_obj_null
++    HEAP_ADDR x0
++    cbz w2, .Laput_obj_null
++    HEAP_ADDR x2
+ #if defined(USE_READ_BARRIER) && !defined(USE_BAKER_READ_BARRIER)
+     READ_BARRIER_SLOW x3, w3, x0, MIRROR_OBJECT_CLASS_OFFSET
+     READ_BARRIER_SLOW x3, w3, x3, MIRROR_CLASS_COMPONENT_TYPE_OFFSET
+@@ -1035,6 +1039,7 @@ ENTRY art_quick_aput_obj
+ #endif  // USE_READ_BARRIER
+     ldr w3, [x0, #MIRROR_OBJECT_CLASS_OFFSET]          // Heap reference = 32b; zero-extends to x3.
+     UNPOISON_HEAP_REF w3
++    HEAP_ADDR x3
+     ldr w3, [x3, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]  // Heap reference = 32b; zero-extends to x3.
+     UNPOISON_HEAP_REF w3
+     ldr w4, [x2, #MIRROR_OBJECT_CLASS_OFFSET]          // Heap reference = 32b; zero-extends to x4.
+@@ -1047,7 +1052,7 @@ ENTRY art_quick_aput_obj
+     POISON_HEAP_REF w2
+     str w2, [x3, x1, lsl #2]                           // Heap reference = 32b.
+     ldr x3, [xSELF, #THREAD_CARD_TABLE_OFFSET]
+-    lsr x0, x0, #CARD_TABLE_CARD_SHIFT
++    lsr w0, w0, #CARD_TABLE_CARD_SHIFT
+     strb w3, [x3, x0]
+     ret
+ 
+@@ -1078,7 +1083,7 @@ ENTRY art_quick_aput_obj
+     POISON_HEAP_REF w2
+     str w2, [x3, x1, lsl #2]                           // Heap reference = 32b.
+     ldr x3, [xSELF, #THREAD_CARD_TABLE_OFFSET]
+-    lsr x0, x0, #CARD_TABLE_CARD_SHIFT
++    lsr w0, w0, #CARD_TABLE_CARD_SHIFT
+     strb w3, [x3, x0]
+     ret
+ 
+@@ -1279,6 +1284,7 @@ ENTRY \c_name
+     ldr    x4, [xSELF, #THREAD_LOCAL_ALLOC_STACK_END_OFFSET]
+     cmp    x3, x4
+     bhs    .Lslow_path\c_name
++    HEAP_ADDR x0
+     ldr    w3, [x0, #MIRROR_CLASS_OBJECT_SIZE_ALLOC_FAST_PATH_OFFSET]  // Load the object size (x3)
+     cmp    x3, #ROSALLOC_MAX_THREAD_LOCAL_BRACKET_SIZE        // Check if the size is for a thread
+                                                               // local allocation.
+@@ -1377,6 +1383,7 @@ ART_QUICK_ALLOC_OBJECT_ROSALLOC art_quick_alloc_object_initialized_rosalloc, \
+ .macro ALLOC_OBJECT_TLAB_FAST_PATH_RESOLVED slowPathLabel isInitialized
+     ldr    x4, [xSELF, #THREAD_LOCAL_POS_OFFSET]
+     ldr    x5, [xSELF, #THREAD_LOCAL_END_OFFSET]
++    HEAP_ADDR x0
+     ldr    w7, [x0, #MIRROR_CLASS_OBJECT_SIZE_ALLOC_FAST_PATH_OFFSET]  // Load the object size (x7).
+     add    x6, x4, x7                                         // Add object size to tlab pos.
+     cmp    x6, x5                                             // Check if it fits, overflow works
+@@ -1500,8 +1507,10 @@ END \name
+ .macro COMPUTE_ARRAY_SIZE_UNKNOWN \
+         xClass, wClass, xCount, wCount, xTemp0, wTemp0, xTemp1, wTemp1, xTemp2, wTemp2
+     // Array classes are never finalizable or uninitialized, no need to check.
++    HEAP_ADDR \xClass
+     ldr    \wTemp0, [\xClass, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET] // Load component type
+     UNPOISON_HEAP_REF \wTemp0
++    HEAP_ADDR \xTemp0
+     ldr    \wTemp0, [\xTemp0, #MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET]
+     lsr    \xTemp0, \xTemp0, #PRIMITIVE_TYPE_SIZE_SHIFT_SHIFT // Component size shift is in high 16
+                                                               // bits.
+@@ -1934,6 +1943,7 @@ END art_quick_deoptimize_from_compiled_code
+      *    w2:   Starting offset in string data
+      */
+ ENTRY art_quick_indexof
++    HEAP_ADDR x0
+ #if (STRING_COMPRESSION_FEATURE)
+     ldr   w4, [x0, #MIRROR_STRING_COUNT_OFFSET]
+ #else
+@@ -2072,6 +2082,7 @@ ENTRY \name
+     // Reference is null, no work to do at all.
+     cbz \wreg, .Lret_rb_\name
+     // Use wIP0 as temp and check the mark bit of the reference. wIP0 is not used by the compiler.
++    HEAP_ADDR \xreg
+     ldr   wIP0, [\xreg, #MIRROR_OBJECT_LOCK_WORD_OFFSET]
+     tbz   wIP0, #LOCK_WORD_MARK_BIT_SHIFT, .Lnot_marked_rb_\name
+ .Lret_rb_\name:
+@@ -2388,6 +2399,7 @@ ENTRY_ALIGNED art_quick_read_barrier_mark_introspection, 512
+     // If reference is null, just return it in the right register.
+     cbz   wIP0, .Lmark_introspection_return
+     // Use wIP1 as temp and check the mark bit of the reference.
++    HEAP_ADDR xIP0
+     ldr   wIP1, [xIP0, #MIRROR_OBJECT_LOCK_WORD_OFFSET]
+     tbz   wIP1, #LOCK_WORD_MARK_BIT_SHIFT, .Lmark_introspection_unmarked
+ .Lmark_introspection_return:
+diff --git a/art/runtime/art_method.cc b/art/runtime/art_method.cc
+index a03df5c..0759511 100644
+--- a/art/runtime/art_method.cc
++++ b/art/runtime/art_method.cc
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "art_method.h"
++#include "jvalue-inl.h"
+ 
+ #include <algorithm>
+ #include <cstddef>
+@@ -423,6 +424,9 @@ void ArtMethod::Invoke(Thread* self, uint32_t* args, uint32_t args_size, JValue*
+       } else {
+         (*art_quick_invoke_static_stub)(this, args, args_size, self, result, shorty);
+       }
++      if (shorty[0] == 'L') {
++        result->SetL(FromManaged(result->GetL()));
++      }
+       if (UNLIKELY(self->GetException() == Thread::GetDeoptimizationException())) {
+         // Unusual case where we were running generated code and an
+         // exception was thrown to force the activations to be removed from the
+diff --git a/art/runtime/class_table-inl.h b/art/runtime/class_table-inl.h
+index 2ea49db..3c1fba1 100644
+--- a/art/runtime/class_table-inl.h
++++ b/art/runtime/class_table-inl.h
+@@ -214,12 +214,12 @@ inline void ClassTable::TableSlot::VisitRoot(const Visitor& visitor) const {
+ }
+ 
+ inline ObjPtr<mirror::Class> ClassTable::TableSlot::ExtractPtr(uint32_t data) {
+-  return reinterpret_cast<mirror::Class*>(data & ~kHashMask);
++  return HeapAddress<mirror::Class>(data & ~kHashMask);
+ }
+ 
+ inline uint32_t ClassTable::TableSlot::Encode(ObjPtr<mirror::Class> klass, uint32_t hash_bits) {
+   DCHECK_LE(hash_bits, kHashMask);
+-  return reinterpret_cast<uintptr_t>(klass.Ptr()) | hash_bits;
++  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(klass.Ptr())) | hash_bits;
+ }
+ 
+ inline ClassTable::TableSlot::TableSlot(ObjPtr<mirror::Class> klass, uint32_t descriptor_hash)
+diff --git a/art/runtime/entrypoints/quick/quick_alloc_entrypoints.cc b/art/runtime/entrypoints/quick/quick_alloc_entrypoints.cc
+index 5b5527c..3af9e80 100644
+--- a/art/runtime/entrypoints/quick/quick_alloc_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_alloc_entrypoints.cc
+@@ -74,21 +74,25 @@ static ALWAYS_INLINE inline mirror::Object* artAllocObjectFromCode(
+ extern "C" mirror::Object* artAllocObjectFromCodeWithChecks##suffix##suffix2( \
+     mirror::Class* klass, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
++    klass = FromManaged(klass); \
+   return artAllocObjectFromCode<false, true, instrumented_bool, allocator_type>(klass, self); \
+ } \
+ extern "C" mirror::Object* artAllocObjectFromCodeResolved##suffix##suffix2( \
+     mirror::Class* klass, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
++    klass = FromManaged(klass); \
+   return artAllocObjectFromCode<false, false, instrumented_bool, allocator_type>(klass, self); \
+ } \
+ extern "C" mirror::Object* artAllocObjectFromCodeInitialized##suffix##suffix2( \
+     mirror::Class* klass, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
++    klass = FromManaged(klass); \
+   return artAllocObjectFromCode<true, false, instrumented_bool, allocator_type>(klass, self); \
+ } \
+ extern "C" mirror::String* artAllocStringObject##suffix##suffix2( \
+     mirror::Class* klass, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
++    klass = FromManaged(klass); \
+   /* The klass arg is so it matches the ABI of the other object alloc callbacks. */ \
+   DCHECK(klass->IsStringClass()) << klass->PrettyClass(); \
+   return mirror::String::AllocEmptyString<instrumented_bool>(self, allocator_type).Ptr(); \
+@@ -96,6 +100,7 @@ extern "C" mirror::String* artAllocStringObject##suffix##suffix2( \
+ extern "C" mirror::Array* artAllocArrayFromCodeResolved##suffix##suffix2( \
+     mirror::Class* klass, int32_t component_count, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
++    klass = FromManaged(klass); \
+   ScopedQuickEntrypointChecks sqec(self); \
+   return AllocArrayFromCodeResolved<instrumented_bool>( \
+       klass, component_count, self, allocator_type).Ptr(); \
+@@ -104,6 +109,7 @@ extern "C" mirror::String* artAllocStringFromBytesFromCode##suffix##suffix2( \
+     mirror::ByteArray* byte_array, int32_t high, int32_t offset, int32_t byte_count, \
+     Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
++    byte_array = FromManaged(byte_array); \
+   ScopedQuickEntrypointChecks sqec(self); \
+   StackHandleScope<1> hs(self); \
+   Handle<mirror::ByteArray> handle_array(hs.NewHandle(byte_array)); \
+@@ -113,6 +119,7 @@ extern "C" mirror::String* artAllocStringFromBytesFromCode##suffix##suffix2( \
+ extern "C" mirror::String* artAllocStringFromCharsFromCode##suffix##suffix2( \
+     int32_t offset, int32_t char_count, mirror::CharArray* char_array, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
++    char_array = FromManaged(char_array); \
+   StackHandleScope<1> hs(self); \
+   Handle<mirror::CharArray> handle_array(hs.NewHandle(char_array)); \
+   return mirror::String::AllocFromCharArray<instrumented_bool>( \
+@@ -121,6 +128,7 @@ extern "C" mirror::String* artAllocStringFromCharsFromCode##suffix##suffix2( \
+ extern "C" mirror::String* artAllocStringFromStringFromCode##suffix##suffix2( /* NOLINT */ \
+     mirror::String* string, Thread* self) \
+     REQUIRES_SHARED(Locks::mutator_lock_) { \
++    string = FromManaged(string); \
+   StackHandleScope<1> hs(self); \
+   Handle<mirror::String> handle_string(hs.NewHandle(string)); \
+   return mirror::String::AllocFromString<instrumented_bool>( \
+diff --git a/art/runtime/entrypoints/quick/quick_cast_entrypoints.cc b/art/runtime/entrypoints/quick/quick_cast_entrypoints.cc
+index a32c483..1ae5a66 100644
+--- a/art/runtime/entrypoints/quick/quick_cast_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_cast_entrypoints.cc
+@@ -22,6 +22,8 @@ namespace art HIDDEN {
+ // Assignable test for code, won't throw.  Null and equality tests already performed
+ extern "C" size_t artIsAssignableFromCode(mirror::Class* klass, mirror::Class* ref_class)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  klass = FromManaged(klass);
++  ref_class = FromManaged(ref_class);
+   DCHECK(klass != nullptr);
+   DCHECK(ref_class != nullptr);
+   return klass->IsAssignableFrom(ref_class) ? 1 : 0;
+@@ -30,6 +32,8 @@ extern "C" size_t artIsAssignableFromCode(mirror::Class* klass, mirror::Class* r
+ // Is assignable test for code, won't throw.  Null and equality test already performed.
+ extern "C" size_t artInstanceOfFromCode(mirror::Object* obj, mirror::Class* ref_class)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  obj = FromManaged(obj);
++  ref_class = FromManaged(ref_class);
+   DCHECK(obj != nullptr);
+   DCHECK(ref_class != nullptr);
+   return obj->InstanceOf(ref_class) ? 1 : 0;
+diff --git a/art/runtime/entrypoints/quick/quick_dexcache_entrypoints.cc b/art/runtime/entrypoints/quick/quick_dexcache_entrypoints.cc
+index 32c709c..ba83f4b 100644
+--- a/art/runtime/entrypoints/quick/quick_dexcache_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_dexcache_entrypoints.cc
+@@ -209,6 +209,7 @@ static inline void StoreMethodTypeInBss(ArtMethod* caller,
+ 
+ extern "C" mirror::Class* artInitializeStaticStorageFromCode(mirror::Class* klass, Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  klass = FromManaged(klass);
+   // Called to ensure static storage base is initialized for direct static field reads and writes.
+   // A class may be accessing another class' fields when it doesn't have access, as access has been
+   // given by inheritance.
+diff --git a/art/runtime/entrypoints/quick/quick_field_entrypoints.cc b/art/runtime/entrypoints/quick/quick_field_entrypoints.cc
+index 1666e7d..f9fbd67 100644
+--- a/art/runtime/entrypoints/quick/quick_field_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_field_entrypoints.cc
+@@ -28,6 +28,10 @@
+ 
+ namespace art HIDDEN {
+ 
++// The new value for a field setter below: a number, or a reference from compiled code.
++template <typename T> static inline T SetterValue(T value) { return value; }
++template <typename T> static inline T* SetterValue(T* value) { return FromManaged(value); }
++
+ // Fast path field resolution that can't initialize classes or throw exceptions.
+ inline ArtField* FindFieldFast(uint32_t field_idx,
+                                ArtMethod* referrer,
+@@ -132,6 +136,7 @@ static ArtMethod* GetReferrer(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_
+                                                         ArtMethod* referrer,   \
+                                                         Thread* self)          \
+       REQUIRES_SHARED(Locks::mutator_lock_) {                                  \
++    obj = FromManaged(obj); \
+     ScopedQuickEntrypointChecks sqec(self);                                    \
+     ArtField* field = FindFieldFast(                                           \
+         field_idx, referrer, Instance ## PrimitiveOrObject ## Read);           \
+@@ -153,6 +158,7 @@ static ArtMethod* GetReferrer(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_
+                                                   Thread* self)                \
+       REQUIRES_SHARED(Locks::mutator_lock_) {                                  \
+     ScopedQuickEntrypointChecks sqec(self);                                    \
++    new_value = SetterValue(new_value);                                        \
+     bool should_resolve_type = (IsObject) && new_value != 0;                   \
+     ArtField* field = FindFieldFast(                                           \
+         field_idx,                                                             \
+@@ -187,7 +193,9 @@ static ArtMethod* GetReferrer(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_
+                                                     ArtMethod* referrer,       \
+                                                     Thread* self)              \
+     REQUIRES_SHARED(Locks::mutator_lock_) {                                    \
++    obj = FromManaged(obj); \
+     ScopedQuickEntrypointChecks sqec(self);                                    \
++    new_value = SetterValue(new_value);                                        \
+     bool should_resolve_type = (IsObject) && new_value != 0;                   \
+     ArtField* field = FindFieldFast(                                           \
+         field_idx,                                                             \
+@@ -230,6 +238,7 @@ static ArtMethod* GetReferrer(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_
+       mirror::Object* obj,                                                     \
+       Thread* self)                                                            \
+       REQUIRES_SHARED(Locks::mutator_lock_) {                                  \
++    obj = FromManaged(obj); \
+     return artGet ## Kind ## InstanceFromCode(                                 \
+         field_idx, obj, GetReferrer(self), self);                              \
+   }                                                                            \
+@@ -249,6 +258,7 @@ static ArtMethod* GetReferrer(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_
+       SetType new_value,                                                       \
+       Thread* self)                                                            \
+       REQUIRES_SHARED(Locks::mutator_lock_) {                                  \
++    obj = FromManaged(obj); \
+     return artSet ## Kind ## InstanceFromCode(                                 \
+         field_idx, obj, new_value, GetReferrer(self), self);                   \
+   }
+@@ -380,6 +390,7 @@ extern "C" int artSet8InstanceFromCompiledCode(uint32_t field_idx,
+                                                uint8_t new_value,
+                                                Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  obj = FromManaged(obj);
+   return artSetBooleanInstanceFromCode(field_idx, obj, new_value, GetReferrer(self), self);
+ }
+ 
+@@ -388,6 +399,7 @@ extern "C" int artSet16InstanceFromCompiledCode(uint32_t field_idx,
+                                                 uint16_t new_value,
+                                                 Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  obj = FromManaged(obj);
+   return artSetCharInstanceFromCode(field_idx, obj, new_value, GetReferrer(self), self);
+ }
+ 
+@@ -413,6 +425,7 @@ extern "C" int artSet8InstanceFromCode(uint32_t field_idx,
+                                        ArtMethod* referrer,
+                                        Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  obj = FromManaged(obj);
+   return artSetBooleanInstanceFromCode(field_idx, obj, new_value, referrer, self);
+ }
+ 
+@@ -422,6 +435,7 @@ extern "C" int artSet16InstanceFromCode(uint32_t field_idx,
+                                         ArtMethod* referrer,
+                                         Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  obj = FromManaged(obj);
+   return artSetCharInstanceFromCode(field_idx, obj, new_value, referrer, self);
+ }
+ 
+@@ -436,6 +450,7 @@ extern "C" int artSet16InstanceFromCode(uint32_t field_idx,
+ // an object that is referenced by a field of a gray object.
+ extern "C" mirror::Object* artReadBarrierMark(mirror::Object* obj)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  obj = FromManaged(obj);
+   DCHECK(gUseReadBarrier);
+   return ReadBarrier::Mark(obj);
+ }
+@@ -447,6 +462,7 @@ extern "C" mirror::Object* artReadBarrierSlow([[maybe_unused]] mirror::Object* r
+                                               mirror::Object* obj,
+                                               uint32_t offset)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  obj = FromManaged(obj);
+   // Used only in connection with non-volatile loads.
+   DCHECK(gUseReadBarrier);
+   uint8_t* raw_addr = reinterpret_cast<uint8_t*>(obj) + offset;
+diff --git a/art/runtime/entrypoints/quick/quick_fillarray_entrypoints.cc b/art/runtime/entrypoints/quick/quick_fillarray_entrypoints.cc
+index b87d815..3ff59a3 100644
+--- a/art/runtime/entrypoints/quick/quick_fillarray_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_fillarray_entrypoints.cc
+@@ -28,6 +28,7 @@ extern "C" int artHandleFillArrayDataFromCode(const Instruction::ArrayDataPayloa
+                                               mirror::Array* array,
+                                               Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  array = FromManaged(array);
+   ScopedQuickEntrypointChecks sqec(self);
+   bool success = FillArrayData(array, payload);
+   return success ? 0 : -1;
+diff --git a/art/runtime/entrypoints/quick/quick_jni_entrypoints.cc b/art/runtime/entrypoints/quick/quick_jni_entrypoints.cc
+index 1359fef..58dc38c 100644
+--- a/art/runtime/entrypoints/quick/quick_jni_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_jni_entrypoints.cc
+@@ -87,6 +87,7 @@ __attribute__((no_sanitize("memtag")))  // TODO(b/305919664)
+ extern "C" void
+ artJniUnlockObject(mirror::Object* locked, Thread* self) NO_THREAD_SAFETY_ANALYSIS
+     REQUIRES(!Roles::uninterruptible_) REQUIRES_SHARED(Locks::mutator_lock_) {
++  locked = FromManaged(locked);
+   // Note: No thread suspension is allowed for successful unlocking, otherwise plain
+   // `mirror::Object*` return value saved by the assembly stub would need to be updated.
+   uintptr_t old_poison_object_cookie = kIsDebugBuild ? self->GetPoisonObjectCookie() : 0u;
+diff --git a/art/runtime/entrypoints/quick/quick_lock_entrypoints.cc b/art/runtime/entrypoints/quick/quick_lock_entrypoints.cc
+index 402f8f6..f6be8a1 100644
+--- a/art/runtime/entrypoints/quick/quick_lock_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_lock_entrypoints.cc
+@@ -24,6 +24,7 @@ extern "C" int artLockObjectFromCode(mirror::Object* obj, Thread* self)
+     NO_THREAD_SAFETY_ANALYSIS
+     REQUIRES(!Roles::uninterruptible_)
+     REQUIRES_SHARED(Locks::mutator_lock_) /* EXCLUSIVE_LOCK_FUNCTION(Monitor::monitor_lock_) */ {
++  obj = FromManaged(obj);
+   ScopedQuickEntrypointChecks sqec(self);
+   if (UNLIKELY(obj == nullptr)) {
+     ThrowNullPointerException("Null reference used for synchronization (monitor-enter)");
+@@ -52,6 +53,7 @@ extern "C" int artUnlockObjectFromCode(mirror::Object* obj, Thread* self)
+     NO_THREAD_SAFETY_ANALYSIS
+     REQUIRES(!Roles::uninterruptible_)
+     REQUIRES_SHARED(Locks::mutator_lock_) /* UNLOCK_FUNCTION(Monitor::monitor_lock_) */ {
++  obj = FromManaged(obj);
+   ScopedQuickEntrypointChecks sqec(self);
+   if (UNLIKELY(obj == nullptr)) {
+     ThrowNullPointerException("Null reference used for synchronization (monitor-exit)");
+diff --git a/art/runtime/entrypoints/quick/quick_thread_entrypoints.cc b/art/runtime/entrypoints/quick/quick_thread_entrypoints.cc
+index e3511c8..597cab6 100644
+--- a/art/runtime/entrypoints/quick/quick_thread_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_thread_entrypoints.cc
+@@ -19,6 +19,7 @@
+ #include "jit/jit.h"
+ #include "runtime.h"
+ #include "thread-inl.h"
++#include "jvalue-inl.h"
+ 
+ namespace art HIDDEN {
+ 
+@@ -34,6 +35,9 @@ extern "C" Context* artDeoptimizeIfNeeded(Thread* self, uintptr_t result, bool i
+   DeoptimizationMethodType type = instr->GetDeoptimizationMethodType(*sp);
+   JValue jvalue;
+   jvalue.SetJ(result);
++  if (is_ref) {
++    jvalue.SetL(FromManaged(jvalue.GetL()));
++  }
+   std::unique_ptr<Context> context = instr->DeoptimizeIfNeeded(self, sp, type, jvalue, is_ref);
+   return context.release();
+ }
+diff --git a/art/runtime/entrypoints/quick/quick_throw_entrypoints.cc b/art/runtime/entrypoints/quick/quick_throw_entrypoints.cc
+index a3ac287..641397f 100644
+--- a/art/runtime/entrypoints/quick/quick_throw_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_throw_entrypoints.cc
+@@ -50,6 +50,7 @@ extern "C" Context* artInvokeObsoleteMethod(ArtMethod* method, Thread* self)
+ // Called by generated code to throw an exception.
+ extern "C" Context* artDeliverExceptionFromCode(mirror::Throwable* exception, Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  exception = FromManaged(exception);
+   /*
+    * exception may be null, in which case this routine should
+    * throw NPE.  NOTE: this is a convenience for generated code,
+@@ -136,6 +137,8 @@ extern "C" Context* artThrowClassCastException(mirror::Class* dest_type,
+                                                mirror::Class* src_type,
+                                                Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  dest_type = FromManaged(dest_type);
++  src_type = FromManaged(src_type);
+   ScopedQuickEntrypointChecks sqec(self);
+   if (dest_type == nullptr) {
+     // Find the target class for check cast using the bitstring check (dest_type == null).
+@@ -168,6 +171,8 @@ extern "C" Context* artThrowClassCastExceptionForObject(mirror::Object* obj,
+                                                         mirror::Class* dest_type,
+                                                         Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  obj = FromManaged(obj);
++  dest_type = FromManaged(dest_type);
+   DCHECK(obj != nullptr);
+   return artThrowClassCastException(dest_type, obj->GetClass(), self);
+ }
+@@ -176,6 +181,8 @@ extern "C" Context* artThrowArrayStoreException(mirror::Object* array,
+                                                 mirror::Object* value,
+                                                 Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  array = FromManaged(array);
++  value = FromManaged(value);
+   ScopedQuickEntrypointChecks sqec(self);
+   ThrowArrayStoreException(value->GetClass(), array->GetClass());
+   std::unique_ptr<Context> context = self->QuickDeliverException();
+diff --git a/art/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc b/art/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc
+index 6c817d5..6a2fc67 100644
+--- a/art/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc
++++ b/art/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc
+@@ -898,6 +898,7 @@ void BuildQuickArgumentVisitor::Visit() {
+ extern "C" uint64_t artQuickProxyInvokeHandler(
+     ArtMethod* proxy_method, mirror::Object* receiver, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  receiver = FromManaged(receiver);
+   DCHECK(proxy_method->IsProxyMethod()) << proxy_method->PrettyMethod();
+   DCHECK(receiver->GetClass()->IsProxyClass()) << proxy_method->PrettyMethod();
+   // Ensure we don't get thread suspension until the object arguments are safely in jobjects.
+@@ -1202,6 +1203,7 @@ static void DumpB74410240DebugData(ArtMethod** sp) REQUIRES_SHARED(Locks::mutato
+ extern "C" const void* artQuickResolutionTrampoline(
+     ArtMethod* called, mirror::Object* receiver, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  receiver = FromManaged(receiver);
+   // The resolution trampoline stashes the resolved method into the callee-save frame to transport
+   // it. Thus, when exiting, the stack cannot be verified (as the resolved method most likely
+   // does not have the same stack layout as the callee-save method).
+@@ -2244,12 +2246,14 @@ EXPLICIT_INVOKE_COMMON_TEMPLATE_DECL(kSuper);
+ extern "C" TwoWordReturn artInvokeInterfaceTrampolineWithAccessCheck(
+     uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  this_object = FromManaged(this_object);
+   return artInvokeCommon<kInterface>(method_idx, this_object, self, sp);
+ }
+ 
+ extern "C" TwoWordReturn artInvokeDirectTrampolineWithAccessCheck(
+     uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  this_object = FromManaged(this_object);
+   return artInvokeCommon<kDirect>(method_idx, this_object, self, sp);
+ }
+ 
+@@ -2264,12 +2268,14 @@ extern "C" TwoWordReturn artInvokeStaticTrampolineWithAccessCheck(
+ extern "C" TwoWordReturn artInvokeSuperTrampolineWithAccessCheck(
+     uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  this_object = FromManaged(this_object);
+   return artInvokeCommon<kSuper>(method_idx, this_object, self, sp);
+ }
+ 
+ extern "C" TwoWordReturn artInvokeVirtualTrampolineWithAccessCheck(
+     uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  this_object = FromManaged(this_object);
+   return artInvokeCommon<kVirtual>(method_idx, this_object, self, sp);
+ }
+ 
+@@ -2280,6 +2286,7 @@ extern "C" TwoWordReturn artInvokeInterfaceTrampoline(ArtMethod* interface_metho
+                                                       Thread* self,
+                                                       ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  raw_this_object = FromManaged(raw_this_object);
+   ScopedQuickEntrypointChecks sqec(self);
+ 
+   Runtime* runtime = Runtime::Current();
+@@ -2397,6 +2404,7 @@ extern "C" TwoWordReturn artInvokeInterfaceTrampoline(ArtMethod* interface_metho
+ // Returns uint64_t representing raw bits from JValue.
+ extern "C" uint64_t artInvokePolymorphic(mirror::Object* raw_receiver, Thread* self, ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  raw_receiver = FromManaged(raw_receiver);
+   ScopedQuickEntrypointChecks sqec(self);
+   DCHECK(raw_receiver != nullptr);
+   DCHECK_EQ(*sp, Runtime::Current()->GetCalleeSaveMethod(CalleeSaveType::kSaveRefsAndArgs));
+@@ -2522,6 +2530,7 @@ extern "C" uint64_t artInvokePolymorphicWithHiddenReceiver(mirror::Object* raw_r
+                                                            Thread* self,
+                                                            ArtMethod** sp)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
++  raw_receiver = FromManaged(raw_receiver);
+   ScopedQuickEntrypointChecks sqec(self);
+   DCHECK(raw_receiver != nullptr);
+   DCHECK(raw_receiver->InstanceOf(WellKnownClasses::java_lang_invoke_MethodHandle.Get()));
+diff --git a/art/runtime/fault_handler.cc b/art/runtime/fault_handler.cc
+index 881dbad..5694940 100644
+--- a/art/runtime/fault_handler.cc
++++ b/art/runtime/fault_handler.cc
+@@ -244,7 +244,7 @@ inline void FaultManager::CheckForUnrecognizedImplicitSuspendCheckInBootImage(
+     siginfo_t* siginfo, void* context) {
+   CHECK_EQ(kRuntimeQuickCodeISA, InstructionSet::kArm64);
+   uintptr_t fault_pc = GetFaultPc(siginfo, context);
+-  if (fault_pc == 0u || !IsUint<32>(fault_pc) || !IsAligned<4u>(fault_pc)) {
++  if (fault_pc == 0u || !IsUint<32>(fault_pc ^ kHeapBase) || !IsAligned<4u>(fault_pc)) {
+     return;
+   }
+   Runtime* runtime = Runtime::Current();
+@@ -253,8 +253,8 @@ inline void FaultManager::CheckForUnrecognizedImplicitSuspendCheckInBootImage(
+   }
+   gc::Heap* heap = runtime->GetHeap();
+   if (heap == nullptr ||
+-      fault_pc < heap->GetBootImagesStartAddress() ||
+-      fault_pc - heap->GetBootImagesStartAddress() >= heap->GetBootImagesSize() ||
++      static_cast<uint32_t>(fault_pc) < heap->GetBootImagesStartAddress() ||
++      static_cast<uint32_t>(fault_pc) - heap->GetBootImagesStartAddress() >= heap->GetBootImagesSize() ||
+       reinterpret_cast<uint32_t*>(fault_pc)[0] != /*LDR x21. [x21]*/ 0xf94002b5u) {
+     return;
+   }
+diff --git a/art/runtime/gc/collector/garbage_collector.cc b/art/runtime/gc/collector/garbage_collector.cc
+index 798300f..bb0d3d9 100644
+--- a/art/runtime/gc/collector/garbage_collector.cc
++++ b/art/runtime/gc/collector/garbage_collector.cc
+@@ -323,7 +323,7 @@ void GarbageCollector::SweepArray(accounting::ObjectStack* allocations,
+     StackReference<mirror::Object>* out = objects;
+     for (size_t i = 0; i < count; ++i) {
+       mirror::Object* const obj = objects[i].AsMirrorPtr();
+-      if (kUseThreadLocalAllocationStack && obj == nullptr) {
++      if (obj == nullptr) {
+         continue;
+       }
+       if (space->HasAddress(obj)) {
+@@ -372,7 +372,7 @@ void GarbageCollector::SweepArray(accounting::ObjectStack* allocations,
+     for (size_t i = 0; i < count; ++i) {
+       mirror::Object* const obj = objects[i].AsMirrorPtr();
+       // Handle large objects.
+-      if (kUseThreadLocalAllocationStack && obj == nullptr) {
++      if (obj == nullptr) {
+         continue;
+       }
+       if (!large_mark_objects->Test(obj)) {
+diff --git a/art/runtime/gc/heap.cc b/art/runtime/gc/heap.cc
+index 7ea675d..b9d76af 100644
+--- a/art/runtime/gc/heap.cc
++++ b/art/runtime/gc/heap.cc
+@@ -188,7 +188,7 @@ static constexpr double kMinFreedHeapAfterGcForAlloc = 0.05;
+ static constexpr double kMinFreeHeapAfterGcForAlloc = 0.01;
+ 
+ // For deterministic compilation, we need the heap to be at a well-known address.
+-static constexpr uint32_t kAllocSpaceBeginForDeterministicAoT = 0x40000000;
++static constexpr uintptr_t kAllocSpaceBeginForDeterministicAoT = kHeapBase + 0x40000000;
+ // Dump the rosalloc stats on SIGQUIT.
+ static constexpr bool kDumpRosAllocStatsOnSigQuit = false;
+ 
+@@ -205,7 +205,7 @@ static constexpr size_t kPostForkMaxHeapDurationMS = 2000;
+ // 32 MB (0x2000000) is picked to ensure it is aligned to the largest supported PMD
+ // size, which is 32mb with a 16k page size on AArch64.
+ uint8_t* const Heap::kPreferredAllocSpaceBegin = reinterpret_cast<uint8_t*>(([]() constexpr {
+-  constexpr size_t kBegin = 32 * MB;
++  constexpr size_t kBegin = kHeapBase + 32 * MB;
+   constexpr int kMaxPMDSize = (kMaxPageSize / sizeof(uint64_t)) * kMaxPageSize;
+   static_assert(IsAligned<kMaxPMDSize>(kBegin),
+                 "Moving-space's begin should be aligned to the maximum supported PMD size.");
+@@ -728,7 +728,7 @@ Heap::Heap(size_t initial_size,
+   // Start at 4 KB, we can be sure there are no spaces mapped this low since the address range is
+   // reserved by the kernel.
+   static constexpr size_t kMinHeapAddress = 4 * KB;
+-  card_table_.reset(accounting::CardTable::Create(reinterpret_cast<uint8_t*>(kMinHeapAddress),
++  card_table_.reset(accounting::CardTable::Create(reinterpret_cast<uint8_t*>(kHeapBase + kMinHeapAddress),
+                                                   4 * GB - kMinHeapAddress));
+   CHECK(card_table_.get() != nullptr) << "Failed to create card table";
+   if (foreground_collector_type_ == kCollectorTypeCC && kUseTableLookupReadBarrier) {
+@@ -2675,7 +2675,9 @@ void Heap::MarkAllocStack(accounting::ContinuousSpaceBitmap* bitmap1,
+   const auto* limit = stack->End();
+   for (auto* it = stack->Begin(); it != limit; ++it) {
+     const mirror::Object* obj = it->AsMirrorPtr();
+-    if (!kUseThreadLocalAllocationStack || obj != nullptr) {
++    // With the CMC collector the stack can have a few nulls at its start. That does no harm when the
++    // large object bitmap begins at address 0, but ours begins at kHeapBase.
++    if (obj != nullptr) {
+       if (bitmap1->HasAddress(obj)) {
+         bitmap1->Set(obj);
+       } else if (bitmap2->HasAddress(obj)) {
+diff --git a/art/runtime/gc/heap.h b/art/runtime/gc/heap.h
+index 20a74a4..b72d405 100644
+--- a/art/runtime/gc/heap.h
++++ b/art/runtime/gc/heap.h
+@@ -738,7 +738,7 @@ class Heap {
+ 
+   // Check if a pointer points to a boot image.
+   bool IsBootImageAddress(const void* p) const {
+-    return reinterpret_cast<uintptr_t>(p) - boot_images_start_address_ < boot_images_size_;
++    return reinterpret_cast<uintptr_t>(p) - (kHeapBase | boot_images_start_address_) < boot_images_size_;
+   }
+ 
+   space::DlMallocSpace* GetDlMallocSpace() const {
+diff --git a/art/runtime/gc/space/image_space.cc b/art/runtime/gc/space/image_space.cc
+index 18f4c42..692c644 100644
+--- a/art/runtime/gc/space/image_space.cc
++++ b/art/runtime/gc/space/image_space.cc
+@@ -565,7 +565,7 @@ class ImageSpace::Loader {
+         REQUIRES(!Locks::mutator_lock_) {
+     TimingLogger logger(__PRETTY_FUNCTION__, /*precise=*/ true, VLOG_IS_ON(image));
+ 
+-    if (gPageSize != kMinPageSize) {
++    if (gPageSize != kElfSegmentAlignment) {
+       *error_msg = "Loading app image is only supported on devices with 4K page size";
+       return nullptr;
+     }
+@@ -1258,8 +1258,8 @@ class ImageSpace::Loader {
+     // Where the app image objects are mapped to.
+     uint8_t* objects_location = target_base + objects_section.Offset();
+     TimingLogger logger(__FUNCTION__, true, false);
+-    RelocationRange boot_image(image_header->GetBootImageBegin(),
+-                               boot_image_begin,
++    RelocationRange boot_image(kHeapBase | image_header->GetBootImageBegin(),
++                               kHeapBase | boot_image_begin,
+                                boot_image_size);
+     // Metadata is everything after the objects section, use exclusion to be safe.
+     RelocationRange app_image_metadata(
+@@ -2311,7 +2311,7 @@ class ImageSpace::BootImageLoader {
+ 
+     // Reserve address space. If relocating, choose a random address for ALSR.
+     uint8_t* addr = reinterpret_cast<uint8_t*>(
+-        relocate_ ? ART_BASE_ADDRESS + ChooseRelocationOffsetDelta() : base_address);
++        kHeapBase + (relocate_ ? ART_BASE_ADDRESS + ChooseRelocationOffsetDelta() : base_address));
+     MemMap image_reservation =
+         ReserveBootImageMemory(addr, image_reservation_size + extra_reservation_size, error_msg);
+     if (!image_reservation.IsValid()) {
+@@ -3249,7 +3249,7 @@ bool ImageSpace::BootImageLoader::LoadFromSystem(
+     /*out*/std::string* error_msg) {
+   TimingLogger logger(__PRETTY_FUNCTION__, /*precise=*/ true, VLOG_IS_ON(image));
+ 
+-  if (gPageSize != kMinPageSize) {
++  if (gPageSize != kElfSegmentAlignment) {
+     *error_msg = "Loading boot image is only supported on devices with 4K page size";
+     return false;
+   }
+diff --git a/art/runtime/gc/space/space.cc b/art/runtime/gc/space/space.cc
+index 5fc09b8..7d7ee0a 100644
+--- a/art/runtime/gc/space/space.cc
++++ b/art/runtime/gc/space/space.cc
+@@ -81,9 +81,11 @@ DiscontinuousSpace::DiscontinuousSpace(const std::string& name,
+     Space(name, gc_retention_policy) {
+   // TODO: Fix this if we ever support objects not in the low 32 bit.
+   const size_t capacity = static_cast<size_t>(std::numeric_limits<uint32_t>::max());
+-  live_bitmap_ = accounting::LargeObjectBitmap::Create("large live objects", nullptr, capacity);
++  live_bitmap_ = accounting::LargeObjectBitmap::Create(
++      "large live objects", reinterpret_cast<uint8_t*>(kHeapBase), capacity);
+   CHECK(live_bitmap_.IsValid());
+-  mark_bitmap_ = accounting::LargeObjectBitmap::Create("large marked objects", nullptr, capacity);
++  mark_bitmap_ = accounting::LargeObjectBitmap::Create(
++      "large marked objects", reinterpret_cast<uint8_t*>(kHeapBase), capacity);
+   CHECK(mark_bitmap_.IsValid());
+ }
+ 
+diff --git a/art/runtime/instrumentation.cc b/art/runtime/instrumentation.cc
+index ce740da..0328038 100644
+--- a/art/runtime/instrumentation.cc
++++ b/art/runtime/instrumentation.cc
+@@ -1693,6 +1693,9 @@ JValue Instrumentation::GetReturnValue(ArtMethod* method,
+     return_value.SetJ(*fpr_result);
+   } else {
+     return_value.SetJ(*gpr_result);
++    if (*is_ref) {
++      return_value.SetL(FromManaged(return_value.GetL()));
++    }
+   }
+   return return_value;
+ }
+diff --git a/art/runtime/interpreter/interpreter.cc b/art/runtime/interpreter/interpreter.cc
+index 2665d00..ed0f797 100644
+--- a/art/runtime/interpreter/interpreter.cc
++++ b/art/runtime/interpreter/interpreter.cc
+@@ -40,7 +40,7 @@ namespace interpreter {
+ 
+ ALWAYS_INLINE static ObjPtr<mirror::Object> ObjArg(uint32_t arg)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  return reinterpret_cast<mirror::Object*>(arg);
++  return HeapAddress<mirror::Object>(arg);
+ }
+ 
+ static void InterpreterJni(Thread* self,
+diff --git a/art/runtime/interpreter/mterp/arm64ng/array.S b/art/runtime/interpreter/mterp/arm64ng/array.S
+index a08fbe1..d63903a 100644
+--- a/art/runtime/interpreter/mterp/arm64ng/array.S
++++ b/art/runtime/interpreter/mterp/arm64ng/array.S
+@@ -11,6 +11,7 @@
+     GET_VREG w0, w2                     // w0<- vBB (array object)
+     GET_VREG w1, w3                     // w1<- vCC (requested index)
+     cbz     x0, common_errNullObject    // bail if null array object.
++    HEAP_ADDR x0
+     ldr     w3, [x0, #MIRROR_ARRAY_LENGTH_OFFSET]    // w3<- arrayObj->length
+     add     x0, x0, w1, uxtw #$shift    // w0<- arrayObj + index*width
+     cmp     w1, w3                      // compare unsigned index, length
+@@ -68,6 +69,7 @@
+     GET_VREG w0, w2                     // w0<- vBB (array object)
+     GET_VREG w1, w3                     // w1<- vCC (requested index)
+     cbz     w0, common_errNullObject    // bail if null
++    HEAP_ADDR x0
+     ldr     w3, [x0, #MIRROR_ARRAY_LENGTH_OFFSET]     // w3<- arrayObj->length
+     .if !$is_object
+     add     x0, x0, w1, uxtw #$shift    // w0<- arrayObj + index*width
+@@ -119,6 +121,7 @@
+     ubfx    w2, wINST, #8, #4           // w2<- A
+     GET_VREG w0, w1                     // w0<- vB (object ref)
+     cbz     w0, common_errNullObject    // bail if null
++    HEAP_ADDR x0
+     FETCH_ADVANCE_INST 1                // advance rPC, load rINST
+     ldr     w3, [x0, #MIRROR_ARRAY_LENGTH_OFFSET]    // w3<- array length
+     GET_INST_OPCODE ip                  // extract opcode from rINST
+diff --git a/art/runtime/interpreter/mterp/arm64ng/invoke.S b/art/runtime/interpreter/mterp/arm64ng/invoke.S
+index cfc012b..5eda9ad 100644
+--- a/art/runtime/interpreter/mterp/arm64ng/invoke.S
++++ b/art/runtime/interpreter/mterp/arm64ng/invoke.S
+@@ -82,8 +82,10 @@
+    .endif
+    GET_VREG w1, w1
+    // Note: if w1 is null, this will be handled by our SIGSEGV handler.
++   HEAP_ADDR x1
+    ldr w2, [x1, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
++   HEAP_ADDR x2
+    // Test the first two bits of the fetched ArtMethod:
+    // - If the first bit is set, this is a method on j.l.Object
+    // - If the second bit is set, this is a default method.
+@@ -106,7 +108,7 @@
+    b 1b
+ 3:
+    lsr w26, w26, #16
+-   add w2, w2, #MIRROR_CLASS_VTABLE_OFFSET_64
++   add x2, x2, #MIRROR_CLASS_VTABLE_OFFSET_64
+    ldr x0, [x2, w26, uxtw #3]
+    .if $range
+    b NterpCommonInvokeInstanceRange
+@@ -157,9 +159,11 @@
+    .endif
+    GET_VREG w1, w1
+    // Note: if w1 is null, this will be handled by our SIGSEGV handler.
++   HEAP_ADDR x1
+    ldr w0, [x1, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w0
+-   add w0, w0, #MIRROR_CLASS_VTABLE_OFFSET_64
++   HEAP_ADDR x0
++   add x0, x0, #MIRROR_CLASS_VTABLE_OFFSET_64
+    ldr x0, [x0, w2, uxtw #3]
+    b $helper
+ 2:
+diff --git a/art/runtime/interpreter/mterp/arm64ng/main.S b/art/runtime/interpreter/mterp/arm64ng/main.S
+index 995ff86..38a1f9f 100644
+--- a/art/runtime/interpreter/mterp/arm64ng/main.S
++++ b/art/runtime/interpreter/mterp/arm64ng/main.S
+@@ -1573,6 +1573,7 @@ OAT_ENTRY ExecuteNterpWithClinitImpl
+     // on art_quick_resolution_trampoline to always have a suspend point before
+     // calling back here.
+     ldr wip, [x0, #ART_METHOD_DECLARING_CLASS_OFFSET]
++    HEAP_ADDR ip
+     ldr wip2, [ip, #MIRROR_CLASS_STATUS_OFFSET]
+     lsr wip2, wip2, #MIRROR_CLASS_STATUS_SHIFT
+     cmp wip2, #MIRROR_CLASS_STATUS_VISIBLY_INITIALIZED
+diff --git a/art/runtime/interpreter/mterp/arm64ng/object.S b/art/runtime/interpreter/mterp/arm64ng/object.S
+index ade39d5..1a502c8 100644
+--- a/art/runtime/interpreter/mterp/arm64ng/object.S
++++ b/art/runtime/interpreter/mterp/arm64ng/object.S
+@@ -6,6 +6,7 @@
+    lsr     w2, wINST, #8               // w2<- A
+    GET_VREG w0, w2                     // w0<- vA (object)
+    cbz     w0, .L${opcode}_resume
++   HEAP_ADDR x0
+    ldr     w2, [x0, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Fast path: do a comparison without read barrier.
+@@ -36,6 +37,7 @@
+    UNPOISON_HEAP_REF w3
+    cbnz    w3, 5f
+ 1:
++   HEAP_ADDR x2
+    ldr     w2, [x2, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    cmp     w1, w2
+@@ -52,10 +54,12 @@
+    b       3b
+ 5:
+    // Class in w1 is an array, w3 is the component type.
++   HEAP_ADDR x2
+    ldr     w2, [x2, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Check if object is an array.
+    cbz     w2, 2b
++   HEAP_ADDR x3
+    ldr     w4, [x3, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w4
+    // If the super class of the component type is not null, go slow path.
+@@ -64,6 +68,7 @@
+    // If the component type is primitive, go slow path.
+    cbnz    w3, 2b
+    // Check if the object is a primitive array.
++   HEAP_ADDR x2
+    ldrh    w2, [x2, #MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET]
+    cbz     w2, .L${opcode}_resume
+    // Go slow path for throwing the exception.
+@@ -78,6 +83,7 @@
+    lsr     w2, wINST, #12              // w2<- B
+    GET_VREG w0, w2                     // w0<- vB (object)
+    cbz     w0, .L${opcode}_resume
++   HEAP_ADDR x0
+    ldr     w2, [x0, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Fast path: do a comparison without read barrier.
+@@ -110,6 +116,7 @@
+    UNPOISON_HEAP_REF w3
+    cbnz    w3, 3f
+ 1:
++   HEAP_ADDR x2
+    ldr     w2, [x2, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    cmp     w1, w2
+@@ -120,11 +127,13 @@
+    b       .L${opcode}_resume
+ 3:
+    // Class in x1 is an array, x3 is the component type of x1, and x2 is the class of the object.
++   HEAP_ADDR x2
+    ldr     w2, [x2, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Check if object is an array.
+    cbz     w2, 2b
+    // Check of x1 is Object[]
++   HEAP_ADDR x3
+    ldr     w4, [x3, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w4
+    // If the super class is not Object, go to slow path.
+@@ -134,6 +143,7 @@
+    // If x1 is a primitive array class, we know the check is false.
+    cbnz    w3, 2b
+    // Check if x2 is a primitive array class.
++   HEAP_ADDR x2
+    ldrh    w2, [x2, #MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET]
+    cmp     w2, #0
+    cset    w0, eq
+@@ -166,6 +176,7 @@
+    GET_VREG w3, w2                     // w3<- object we're operating on
+    ubfx    w2, wINST, #8, #4           // w2<- A
+    cbz     w3, common_errNullObject    // object was null
++   HEAP_ADDR x3
+    .if $wide
+    $load   x0, [x3, x0]
+    SET_VREG_WIDE x0, w2                // fp[A] <- value
+@@ -205,6 +216,7 @@
+    GET_VREG w3, w2                     // w3<- object we're operating on
+    ubfx    w2, wINST, #8, #4           // w2<- A
+    cbz     w3, common_errNullObject    // object was null
++   HEAP_ADDR x3
+    add     x3, x3, x0
+    .if $wide
+    $volatile_load x0, [x3]
+@@ -255,6 +267,7 @@
+    lsr     w2, wINST, #12              // w2<- B
+    GET_VREG w2, w2                     // vB (object we're operating on)
+    cbz w2, common_errNullObject
++   HEAP_ADDR x2
+    .if $wide
+    $store  x26, [x2, x0]
+    .else
+@@ -291,6 +304,7 @@
+    lsr     w2, wINST, #12              // w2<- B
+    GET_VREG w2, w2                     // vB (object we're operating on)
+    cbz     w2, common_errNullObject
++   HEAP_ADDR x2
+    add     x3, x2, x0
+    .if $wide
+    $volatile_store x26, [x3]
+@@ -331,6 +345,7 @@
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
+    TEST_IF_MARKING .L${opcode}_read_barrier
+ .L${opcode}_resume_after_read_barrier:
++   HEAP_ADDR x0
+    .if $wide
+    ldr     x0, [x0, x1]
+    SET_VREG_WIDE x0, w2                // fp[A] <- value
+@@ -350,6 +365,7 @@
+ .L${opcode}_read_barrier:
+    bl      art_quick_read_barrier_mark_reg00
+    .if $is_object
++   HEAP_ADDR x0
+    $load   w0, [x0, x1]
+    UNPOISON_HEAP_REF w0
+ .L${opcode}_mark_after_load:
+@@ -374,6 +390,7 @@
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
+    TEST_IF_MARKING .L${opcode}_slow_path_read_barrier
+ .L${opcode}_slow_path_resume_after_read_barrier:
++   HEAP_ADDR x0
+    add     x0, x0, x1
+    .if $wide
+    ldar    x0, [x0]
+@@ -428,6 +445,7 @@
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
+    TEST_IF_MARKING .L${opcode}_read_barrier
+ .L${opcode}_resume_after_read_barrier:
++   HEAP_ADDR x0
+    .if $wide
+    $store  x26, [x0, x1]
+    .else
+@@ -464,6 +482,7 @@
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
+    TEST_IF_MARKING .L${opcode}_slow_path_read_barrier
+ .L${opcode}_slow_path_resume_after_read_barrier:
++   HEAP_ADDR x0
+    add     x1, x0, x1
+    .if $wide
+    $volatile_store    x26, [x1]
+diff --git a/art/runtime/interpreter/mterp/nterp.cc b/art/runtime/interpreter/mterp/nterp.cc
+index b929444..dfcd320 100644
+--- a/art/runtime/interpreter/mterp/nterp.cc
++++ b/art/runtime/interpreter/mterp/nterp.cc
+@@ -658,7 +658,7 @@ static mirror::Object* DoFilledNewArray(Thread* self,
+       new_array->AsIntArray()->SetWithoutChecks</* kTransactionActive= */ false>(i, regs[src_reg]);
+     } else {
+       new_array->AsObjectArray<mirror::Object>()->SetWithoutChecks</* kTransactionActive= */ false>(
+-          i, reinterpret_cast<mirror::Object*>(regs[src_reg]));
++          i, HeapAddress<mirror::Object>(regs[src_reg]));
+     }
+   }
+   return new_array.Ptr();
+diff --git a/art/runtime/interpreter/unstarted_runtime.cc b/art/runtime/interpreter/unstarted_runtime.cc
+index 9149f3a..a7b7fab 100644
+--- a/art/runtime/interpreter/unstarted_runtime.cc
++++ b/art/runtime/interpreter/unstarted_runtime.cc
+@@ -2076,7 +2076,7 @@ void UnstartedRuntime::UnstartedJNIStringFillBytesLatin1(Thread* self,
+   Handle<mirror::String> h_receiver(hs.NewHandle(
+       reinterpret_cast<mirror::String*>(receiver)->AsString()));
+   Handle<mirror::ByteArray> h_buffer(hs.NewHandle(
+-      reinterpret_cast<mirror::ByteArray*>(args[0])->AsByteArray()));
++      HeapAddress<mirror::ByteArray>(args[0])->AsByteArray()));
+   int32_t index = static_cast<int32_t>(args[1]);
+   h_receiver->FillBytesLatin1(h_buffer, index);
+ }
+@@ -2090,7 +2090,7 @@ void UnstartedRuntime::UnstartedJNIStringFillBytesUTF16(Thread* self,
+   Handle<mirror::String> h_receiver(hs.NewHandle(
+       reinterpret_cast<mirror::String*>(receiver)->AsString()));
+   Handle<mirror::ByteArray> h_buffer(hs.NewHandle(
+-      reinterpret_cast<mirror::ByteArray*>(args[0])->AsByteArray()));
++      HeapAddress<mirror::ByteArray>(args[0])->AsByteArray()));
+   int32_t index = static_cast<int32_t>(args[1]);
+   h_receiver->FillBytesUTF16(h_buffer, index);
+ }
+@@ -2109,8 +2109,8 @@ void UnstartedRuntime::UnstartedJNIArrayCreateMultiArray(Thread* self,
+                                                          uint32_t* args,
+                                                          JValue* result) {
+   StackHandleScope<2> hs(self);
+-  auto h_class(hs.NewHandle(reinterpret_cast<mirror::Class*>(args[0])->AsClass()));
+-  auto h_dimensions(hs.NewHandle(reinterpret_cast<mirror::IntArray*>(args[1])->AsIntArray()));
++  auto h_class(hs.NewHandle(HeapAddress<mirror::Class>(args[0])->AsClass()));
++  auto h_dimensions(hs.NewHandle(HeapAddress<mirror::IntArray>(args[1])->AsIntArray()));
+   result->SetL(mirror::Array::CreateMultiArray(self, h_class, h_dimensions));
+ }
+ 
+@@ -2124,7 +2124,7 @@ void UnstartedRuntime::UnstartedJNIArrayCreateObjectArray(Thread* self,
+     ThrowNegativeArraySizeException(length);
+     return;
+   }
+-  ObjPtr<mirror::Class> element_class = reinterpret_cast<mirror::Class*>(args[0])->AsClass();
++  ObjPtr<mirror::Class> element_class = HeapAddress<mirror::Class>(args[0])->AsClass();
+   Runtime* runtime = Runtime::Current();
+   ClassLinker* class_linker = runtime->GetClassLinker();
+   ObjPtr<mirror::Class> array_class = class_linker->FindArrayClass(self, element_class);
+diff --git a/art/runtime/jit/jit.cc b/art/runtime/jit/jit.cc
+index a399caf..9e80909 100644
+--- a/art/runtime/jit/jit.cc
++++ b/art/runtime/jit/jit.cc
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include "jit.h"
++#include "jvalue-inl.h"
+ 
+ #include <dlfcn.h>
+ #include <sys/resource.h>
+@@ -498,6 +499,9 @@ bool Jit::MaybeDoOnStackReplacement(Thread* thread,
+                           result,
+                           method->GetShorty(),
+                           thread);
++    if (method->GetShorty()[0] == 'L') {
++      result->SetL(FromManaged(result->GetL()));
++    }
+ 
+     if (UNLIKELY(thread->GetException() == Thread::GetDeoptimizationException())) {
+       thread->DeoptimizeWithDeoptimizationException(result);
+diff --git a/art/runtime/jit/small_pattern_matcher.cc b/art/runtime/jit/small_pattern_matcher.cc
+index 1fc320f..0211100 100644
+--- a/art/runtime/jit/small_pattern_matcher.cc
++++ b/art/runtime/jit/small_pattern_matcher.cc
+@@ -17,6 +17,7 @@
+ #include "small_pattern_matcher.h"
+ 
+ #include "art_method-inl.h"
++#include "base/heap_base.h"
+ #include "dex/dex_instruction-inl.h"
+ #include "entrypoints/entrypoint_utils-inl.h"
+ 
+@@ -24,7 +25,7 @@ namespace art HIDDEN {
+ namespace jit {
+ 
+ // The following methods will be directly invoked by our own JIT/AOT compiled
+-// code.
++// code, so their references go through FromManaged().
+ 
+ static void EmptyMethod() {}
+ static int32_t ReturnZero() { return 0; }
+@@ -36,14 +37,14 @@ static int32_t ReturnFirstArgMethod([[maybe_unused]] ArtMethod* method, int32_t
+ template <int offset, typename T>
+ static std::conditional_t<(sizeof(T) < sizeof(int32_t)), int32_t, T> ReturnFieldAt(
+     [[maybe_unused]] ArtMethod* method, mirror::Object* obj) REQUIRES_SHARED(Locks::mutator_lock_) {
+-  return obj->GetFieldPrimitive<T, /* kIsVolatile= */ false>(
++  return FromManaged(obj)->GetFieldPrimitive<T, /* kIsVolatile= */ false>(
+       MemberOffset(offset + sizeof(mirror::Object)));
+ }
+ 
+ template <int offset, typename unused>
+ static mirror::Object* ReturnFieldObjectAt([[maybe_unused]] ArtMethod* method, mirror::Object* obj)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  return obj->GetFieldObject<mirror::Object>(MemberOffset(offset + sizeof(mirror::Object)));
++  return FromManaged(obj)->GetFieldObject<mirror::Object>(MemberOffset(offset + sizeof(mirror::Object)));
+ }
+ 
+ template <int offset, typename T>
+@@ -67,7 +68,7 @@ static mirror::Object* ReturnStaticFieldObjectAt(ArtMethod* method)
+ template <int offset, typename T>
+ static void SetFieldAt([[maybe_unused]] ArtMethod* method, mirror::Object* obj, T value)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  obj->SetFieldPrimitive<T, /* kIsVolatile= */ false>(
++  FromManaged(obj)->SetFieldPrimitive<T, /* kIsVolatile= */ false>(
+       MemberOffset(offset + sizeof(mirror::Object)), value);
+ }
+ 
+@@ -76,14 +77,14 @@ static void SetFieldObjectAt([[maybe_unused]] ArtMethod* method,
+                              mirror::Object* obj,
+                              mirror::Object* value)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  obj->SetFieldObject</* kTransactionActive */ false>(
+-      MemberOffset(offset + sizeof(mirror::Object)), value);
++  FromManaged(obj)->SetFieldObject</* kTransactionActive */ false>(
++      MemberOffset(offset + sizeof(mirror::Object)), FromManaged(value));
+ }
+ 
+ template <int offset, typename T>
+ static void ConstructorSetFieldAt([[maybe_unused]] ArtMethod* method, mirror::Object* obj, T value)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  obj->SetFieldPrimitive<T, /* kIsVolatile= */ false>(
++  FromManaged(obj)->SetFieldPrimitive<T, /* kIsVolatile= */ false>(
+       MemberOffset(offset + sizeof(mirror::Object)), value);
+   QuasiAtomic::ThreadFenceForConstructor();
+ }
+@@ -93,8 +94,8 @@ static void ConstructorSetFieldObjectAt([[maybe_unused]] ArtMethod* method,
+                                         mirror::Object* obj,
+                                         mirror::Object* value)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  obj->SetFieldObject</* kTransactionActive */ false>(
+-      MemberOffset(offset + sizeof(mirror::Object)), value);
++  FromManaged(obj)->SetFieldObject</* kTransactionActive */ false>(
++      MemberOffset(offset + sizeof(mirror::Object)), FromManaged(value));
+   QuasiAtomic::ThreadFenceForConstructor();
+ }
+ 
+diff --git a/art/runtime/lock_word-inl.h b/art/runtime/lock_word-inl.h
+index 4108b1a..48bf948 100644
+--- a/art/runtime/lock_word-inl.h
++++ b/art/runtime/lock_word-inl.h
+@@ -43,7 +43,7 @@ inline Monitor* LockWord::FatLockMonitor() const {
+ 
+ inline size_t LockWord::ForwardingAddress() const {
+   DCHECK_EQ(GetState(), kForwardingAddress);
+-  return value_ << kForwardingAddressShift;
++  return kHeapBase | static_cast<uint32_t>(value_ << kForwardingAddressShift);
+ }
+ 
+ inline LockWord::LockWord() : value_(0) {
+diff --git a/art/runtime/lock_word.h b/art/runtime/lock_word.h
+index b717b1f..79dd7f7 100644
+--- a/art/runtime/lock_word.h
++++ b/art/runtime/lock_word.h
+@@ -23,6 +23,7 @@
+ #include <android-base/logging.h>
+ 
+ #include "base/bit_utils.h"
++#include "base/heap_base.h"
+ #include "base/macros.h"
+ #include "read_barrier.h"
+ 
+@@ -151,7 +152,8 @@ class LockWord {
+ 
+   static LockWord FromForwardingAddress(size_t target) {
+     DCHECK_ALIGNED(target, (1 << kStateSize));
+-    return LockWord((target >> kForwardingAddressShift) | kStateForwardingAddressShifted);
++    return LockWord((static_cast<uint32_t>(target) >> kForwardingAddressShift) |
++                    kStateForwardingAddressShifted);
+   }
+ 
+   static LockWord FromHashCode(uint32_t hash_code, uint32_t gc_state) {
+diff --git a/art/runtime/method_handles.cc b/art/runtime/method_handles.cc
+index 161fa2c..8a900a9 100644
+--- a/art/runtime/method_handles.cc
++++ b/art/runtime/method_handles.cc
+@@ -335,7 +335,7 @@ inline void CopyArgumentsFromCallerFrame(const ShadowFrame& caller_frame,
+     // If both register locations contains the same value, the register probably holds a reference.
+     // Note: As an optimization, non-moving collectors leave a stale reference value
+     // in the references array even after the original vreg was overwritten to a non-reference.
+-    if (src_value == reinterpret_cast<uintptr_t>(o.Ptr())) {
++    if (src_value == reinterpret_cast32<uint32_t>(o.Ptr())) {
+       callee_frame->SetVRegReference(dst_reg, o);
+     } else {
+       callee_frame->SetVReg(dst_reg, src_value);
+diff --git a/art/runtime/monitor.cc b/art/runtime/monitor.cc
+index e03b470..9fdad9e 100644
+--- a/art/runtime/monitor.cc
++++ b/art/runtime/monitor.cc
+@@ -1529,7 +1529,7 @@ void Monitor::VisitLocks(StackVisitor* stack_visitor,
+       // not be optimized out.
+       success = stack_visitor->GetVReg(m, dex_reg, kReferenceVReg, &value);
+       if (success) {
+-        mirror::Object* mp = reinterpret_cast<mirror::Object*>(value);
++        mirror::Object* mp = HeapAddress<mirror::Object>(value);
+         // TODO(b/299577730) Remove the extra checks here once the underlying bug is fixed.
+         const gc::Verification* v = Runtime::Current()->GetHeap()->GetVerification();
+         if (v->IsValidObject(mp)) {
+diff --git a/art/runtime/oat/image-inl.h b/art/runtime/oat/image-inl.h
+index b87bcb2..ef570a7 100644
+--- a/art/runtime/oat/image-inl.h
++++ b/art/runtime/oat/image-inl.h
+@@ -41,7 +41,7 @@ inline ObjPtr<mirror::ObjectArray<mirror::Object>> ImageHeader::GetImageRoots()
+   // rather than image_roots_ because it won't move (asserted below)
+   // and it's a const member.
+   mirror::ObjectArray<mirror::Object>* image_roots =
+-      reinterpret_cast<mirror::ObjectArray<mirror::Object>*>(image_roots_);
++      HeapAddress<mirror::ObjectArray<mirror::Object>>(image_roots_);
+   mirror::ObjectArray<mirror::Object>* result =
+       ReadBarrier::BarrierForRoot<mirror::ObjectArray<mirror::Object>, kReadBarrierOption>(
+           &image_roots);
+diff --git a/art/runtime/oat/image.cc b/art/runtime/oat/image.cc
+index b62a4e0..ee80d54 100644
+--- a/art/runtime/oat/image.cc
++++ b/art/runtime/oat/image.cc
+@@ -35,7 +35,7 @@ namespace art HIDDEN {
+ 
+ const uint8_t ImageHeader::kImageMagic[] = { 'a', 'r', 't', '\n' };
+ // Revert dex cache change.
+-const uint8_t ImageHeader::kImageVersion[] = { '1', '1', '8', '\0' };
++const uint8_t ImageHeader::kImageVersion[] = { 'd', 'c', '1', '\0' };
+ 
+ ImageHeader::ImageHeader(uint32_t image_reservation_size,
+                          uint32_t component_count,
+@@ -176,7 +176,7 @@ const char* ImageHeader::GetMagic() const {
+ 
+ ArtMethod* ImageHeader::GetImageMethod(ImageMethod index) const {
+   CHECK_LT(static_cast<size_t>(index), kImageMethodsCount);
+-  return reinterpret_cast<ArtMethod*>(image_methods_[index]);
++  return HeapAddress<ArtMethod>(static_cast<uint32_t>(image_methods_[index]));
+ }
+ 
+ std::ostream& operator<<(std::ostream& os, const ImageSection& section) {
+diff --git a/art/runtime/oat/image.h b/art/runtime/oat/image.h
+index 104143a..11e5d96 100644
+--- a/art/runtime/oat/image.h
++++ b/art/runtime/oat/image.h
+@@ -20,6 +20,7 @@
+ #include <string.h>
+ 
+ #include "base/file_utils.h"
++#include "base/heap_base.h"
+ #include "base/iteration_range.h"
+ #include "base/macros.h"
+ #include "base/os.h"
+@@ -159,7 +160,7 @@ class PACKED(8) ImageHeader {
+   }
+ 
+   uint8_t* GetImageBegin() const {
+-    return reinterpret_cast<uint8_t*>(image_begin_);
++    return HeapAddress<uint8_t>(image_begin_);
+   }
+ 
+   size_t GetImageSize() const {
+@@ -185,19 +186,19 @@ class PACKED(8) ImageHeader {
+   // The location that the oat file was expected to be when the image was created. The actual
+   // oat file may be at a different location for application images.
+   uint8_t* GetOatFileBegin() const {
+-    return reinterpret_cast<uint8_t*>(oat_file_begin_);
++    return HeapAddress<uint8_t>(oat_file_begin_);
+   }
+ 
+   uint8_t* GetOatDataBegin() const {
+-    return reinterpret_cast<uint8_t*>(oat_data_begin_);
++    return HeapAddress<uint8_t>(oat_data_begin_);
+   }
+ 
+   uint8_t* GetOatDataEnd() const {
+-    return reinterpret_cast<uint8_t*>(oat_data_end_);
++    return HeapAddress<uint8_t>(oat_data_end_);
+   }
+ 
+   uint8_t* GetOatFileEnd() const {
+-    return reinterpret_cast<uint8_t*>(oat_file_end_);
++    return HeapAddress<uint8_t>(oat_file_end_);
+   }
+ 
+   EXPORT PointerSize GetPointerSize() const;
+diff --git a/art/runtime/oat/oat.h b/art/runtime/oat/oat.h
+index 2b5c21e..4a3ae01 100644
+--- a/art/runtime/oat/oat.h
++++ b/art/runtime/oat/oat.h
+@@ -45,7 +45,7 @@ class EXPORT PACKED(4) OatHeader {
+  public:
+   static constexpr std::array<uint8_t, 4> kOatMagic { { 'o', 'a', 't', '\n' } };
+   // Last oat version changed reason: reland "arm64: Store resolved MethodType-s in .bss."
+-  static constexpr std::array<uint8_t, 4> kOatVersion{{'2', '5', '4', '\0'}};
++  static constexpr std::array<uint8_t, 4> kOatVersion{{'d', 'c', '1', '\0'}};
+ 
+   static constexpr const char* kDex2OatCmdLineKey = "dex2oat-cmdline";
+   static constexpr const char* kDebuggableKey = "debuggable";
+diff --git a/art/runtime/oat/oat_file_assistant.cc b/art/runtime/oat/oat_file_assistant.cc
+index 7ee65db..8239d2c 100644
+--- a/art/runtime/oat/oat_file_assistant.cc
++++ b/art/runtime/oat/oat_file_assistant.cc
+@@ -1108,7 +1108,7 @@ const OatFile* OatFileAssistant::OatFileInfo::GetFile() {
+     }
+     VLOG(oat) << "Loading " << filename_ << " with executable: " << executable;
+ 
+-    if (gPageSize != kMinPageSize) {
++    if (gPageSize != kElfSegmentAlignment) {
+       LOG(WARNING) << "Loading odex files is only supported on devices with 4K page size";
+       return nullptr;
+     }
+@@ -1151,7 +1151,7 @@ bool OatFileAssistant::OatFileInfo::ShouldRecompileForFilter(CompilerFilter::Fil
+   const OatFile* file = GetFile();
+   DCHECK(file != nullptr);
+ 
+-  if (CompilerFilter::IsBetter(target, CompilerFilter::kVerify) && gPageSize != kMinPageSize) {
++  if (CompilerFilter::IsBetter(target, CompilerFilter::kVerify) && gPageSize != kElfSegmentAlignment) {
+     // Prevent infinite recompilations during background dexopt on 16K page devices.
+     VLOG(oat) << "Adjusting target filter to 'verify' because loading odex files is only supported "
+                  "on devices with 4K page size";
+diff --git a/art/runtime/quick_exception_handler.cc b/art/runtime/quick_exception_handler.cc
+index 09bbb2a..ec363e2 100644
+--- a/art/runtime/quick_exception_handler.cc
++++ b/art/runtime/quick_exception_handler.cc
+@@ -659,7 +659,7 @@ class DeoptimizeStackVisitor final : public StackVisitor {
+         }
+       }
+       if (is_reference) {
+-        new_frame->SetVRegReference(vreg, reinterpret_cast<mirror::Object*>(value));
++        new_frame->SetVRegReference(vreg, HeapAddress<mirror::Object>(value));
+       } else {
+         new_frame->SetVReg(vreg, value);
+       }
+diff --git a/art/runtime/runtime.cc b/art/runtime/runtime.cc
+index b1e71d3..7260ab2 100644
+--- a/art/runtime/runtime.cc
++++ b/art/runtime/runtime.cc
+@@ -1530,7 +1530,7 @@ bool Runtime::Init(RuntimeArgumentMap&& runtime_options_in) {
+   using Opt = RuntimeArgumentMap;
+   Opt runtime_options(std::move(runtime_options_in));
+   ScopedTrace trace(__FUNCTION__);
+-  CHECK_EQ(static_cast<size_t>(sysconf(_SC_PAGE_SIZE)), gPageSize);
++  CHECK_EQ(gPageSize % static_cast<size_t>(sysconf(_SC_PAGE_SIZE)), 0u);  // droidcrate-engine: Android sees 4 KB
+ 
+   // Reload all the flags value (from system properties and device configs).
+   ReloadAllFlags(__FUNCTION__);
+@@ -1561,7 +1561,7 @@ bool Runtime::Init(RuntimeArgumentMap&& runtime_options_in) {
+   //       leading to logspam.
+   {
+     const uintptr_t sentinel_addr =
+-        RoundDown(static_cast<uintptr_t>(Context::kBadGprBase), gPageSize);
++        kHeapBase + RoundDown(static_cast<uintptr_t>(Context::kBadGprBase), gPageSize);
+     protected_fault_page_ = MemMap::MapAnonymous("Sentinel fault page",
+                                                  reinterpret_cast<uint8_t*>(sentinel_addr),
+                                                  gPageSize,
+diff --git a/art/runtime/runtime.h b/art/runtime/runtime.h
+index 97eac64..8d1677a 100644
+--- a/art/runtime/runtime.h
++++ b/art/runtime/runtime.h
+@@ -860,7 +860,7 @@ class Runtime {
+   // This helps diagnosing in case code tries to wrongly access such
+   // entries.
+   static mirror::Class* GetWeakClassSentinel() {
+-    return reinterpret_cast<mirror::Class*>(0xebadbeef);
++    return HeapAddress<mirror::Class>(0xebadbeef);
+   }
+ 
+   // Create a normal LinearAlloc or low 4gb version if we are 64 bit AOT compiler.
+diff --git a/art/runtime/runtime_image.cc b/art/runtime/runtime_image.cc
+index c73810d..fd781c1 100644
+--- a/art/runtime/runtime_image.cc
++++ b/art/runtime/runtime_image.cc
+@@ -119,12 +119,12 @@ class RuntimeImageHelper {
+     size_t sections_end = sections_[ImageHeader::kSectionMetadata].End();
+     image_bitmap_ = gc::accounting::ContinuousSpaceBitmap::Create(
+         "image bitmap",
+-        reinterpret_cast<uint8_t*>(image_begin_),
++        reinterpret_cast<uint8_t*>(kHeapBase + image_begin_),
+         RoundUp(object_section_size_, gc::accounting::CardTable::kCardSize));
+     for (uint32_t offset : object_offsets_) {
+       DCHECK(IsAligned<kObjectAlignment>(image_begin_ + sizeof(ImageHeader) + offset));
+       image_bitmap_.Set(
+-          reinterpret_cast<mirror::Object*>(image_begin_ + sizeof(ImageHeader) + offset));
++          reinterpret_cast<mirror::Object*>(kHeapBase + image_begin_ + sizeof(ImageHeader) + offset));
+     }
+     const size_t bitmap_bytes = image_bitmap_.Size();
+     auto* bitmap_section = &sections_[ImageHeader::kSectionImageBitmap];
+@@ -230,7 +230,7 @@ class RuntimeImageHelper {
+ 
+  private:
+   bool IsInBootImage(const void* obj) const {
+-    return reinterpret_cast<uintptr_t>(obj) - boot_image_begin_ < boot_image_size_;
++    return reinterpret_cast<uintptr_t>(obj) - (kHeapBase | boot_image_begin_) < boot_image_size_;
+   }
+ 
+   // Returns the image contents for `cls`. If `cls` is in the boot image, the
+@@ -279,7 +279,7 @@ class RuntimeImageHelper {
+     } else {
+       offset = CopyObject(object);
+     }
+-    return reinterpret_cast<T*>(image_begin_ + sizeof(ImageHeader) + offset);
++    return reinterpret_cast<T*>(kHeapBase + image_begin_ + sizeof(ImageHeader) + offset);
+   }
+ 
+   void CreateImageSections() {
+@@ -336,15 +336,15 @@ class RuntimeImageHelper {
+   // in the boot image. For the copy, this is really its content, it should not
+   // be returned as an `ObjPtr` (as it's not a GC object), nor stored anywhere.
+   template<typename T> T* FromImageOffsetToRuntimeContent(uint32_t offset) {
+-    if (offset == 0u || IsInBootImage(reinterpret_cast<const void*>(offset))) {
+-      return reinterpret_cast<T*>(offset);
++    if (offset == 0u || IsInBootImage(reinterpret_cast32<const void*>(offset))) {
++      return (offset == 0u) ? nullptr : reinterpret_cast32<T*>(offset);
+     }
+     uint32_t vector_data_offset = FromImageOffsetToVectorOffset(offset);
+     return reinterpret_cast<T*>(objects_.data() + vector_data_offset);
+   }
+ 
+   uint32_t FromImageOffsetToVectorOffset(uint32_t offset) const {
+-    DCHECK(!IsInBootImage(reinterpret_cast<const void*>(offset)));
++    DCHECK(!IsInBootImage(reinterpret_cast32<const void*>(offset)));
+     return offset - sizeof(ImageHeader) - image_begin_;
+   }
+ 
+@@ -649,7 +649,7 @@ class RuntimeImageHelper {
+               content_array->Set(i, nullptr);
+             } else {
+               mirror::Class* ptr = reinterpret_cast<mirror::Class*>(
+-                  image_begin_ + sizeof(ImageHeader) + class_it->second);
++                  kHeapBase + image_begin_ + sizeof(ImageHeader) + class_it->second);
+               content_array->Set(i, ptr);
+             }
+           } else {
+@@ -662,7 +662,7 @@ class RuntimeImageHelper {
+               content_array->Set(i, nullptr);
+             } else {
+               mirror::Class* ptr = reinterpret_cast<mirror::Class*>(
+-                  image_begin_ + sizeof(ImageHeader) + class_it->second);
++                  kHeapBase + image_begin_ + sizeof(ImageHeader) + class_it->second);
+               content_array->Set(i, ptr);
+             }
+           }
+@@ -703,23 +703,23 @@ class RuntimeImageHelper {
+       case NativeRelocationKind::kArtMethod:
+       case NativeRelocationKind::kArtMethodArray: {
+         uint32_t offset = sections_[ImageHeader::kSectionArtMethods].Offset();
+-        return reinterpret_cast<T*>(image_begin_ + offset + it->second.second);
++        return reinterpret_cast<T*>(kHeapBase + image_begin_ + offset + it->second.second);
+       }
+       case NativeRelocationKind::kArtFieldArray: {
+         uint32_t offset = sections_[ImageHeader::kSectionArtFields].Offset();
+-        return reinterpret_cast<T*>(image_begin_ + offset + it->second.second);
++        return reinterpret_cast<T*>(kHeapBase + image_begin_ + offset + it->second.second);
+       }
+       case NativeRelocationKind::kImTable: {
+         uint32_t offset = sections_[ImageHeader::kSectionImTables].Offset();
+-        return reinterpret_cast<T*>(image_begin_ + offset + it->second.second);
++        return reinterpret_cast<T*>(kHeapBase + image_begin_ + offset + it->second.second);
+       }
+       case NativeRelocationKind::kStartupNativeDexCacheArray: {
+         uint32_t offset = sections_[ImageHeader::kSectionMetadata].Offset();
+-        return reinterpret_cast<T*>(image_begin_ + offset + it->second.second);
++        return reinterpret_cast<T*>(kHeapBase + image_begin_ + offset + it->second.second);
+       }
+       case NativeRelocationKind::kFullNativeDexCacheArray: {
+         uint32_t offset = sections_[ImageHeader::kSectionDexCacheArrays].Offset();
+-        return reinterpret_cast<T*>(image_begin_ + offset + it->second.second);
++        return reinterpret_cast<T*>(kHeapBase + image_begin_ + offset + it->second.second);
+       }
+     }
+   }
+@@ -918,7 +918,7 @@ class RuntimeImageHelper {
+           DCHECK(classes_.find(declaring_class->GetClassDef()) != classes_.end());
+           copy->GetDeclaringClassAddressWithoutBarrier()->Assign(
+               reinterpret_cast<mirror::Class*>(
+-                  image_begin_ +
++                  kHeapBase + image_begin_ +
+                   sizeof(ImageHeader) +
+                   classes_.Get(declaring_class->GetClassDef())));
+         }
+@@ -1538,7 +1538,7 @@ class RuntimeImageHelper {
+               return false;
+             }
+             type_copy = reinterpret_cast<mirror::Class*>(
+-                image_begin_ + sizeof(ImageHeader) + class_it->second);
++                kHeapBase + image_begin_ + sizeof(ImageHeader) + class_it->second);
+           } else {
+             const dex::ClassDef* class_def = type->GetClassDef();
+             DCHECK_NE(class_def, nullptr);
+@@ -1547,7 +1547,7 @@ class RuntimeImageHelper {
+               return false;
+             }
+             type_copy = reinterpret_cast<mirror::Class*>(
+-                image_begin_ + sizeof(ImageHeader) + class_it->second);
++                kHeapBase + image_begin_ + sizeof(ImageHeader) + class_it->second);
+           }
+           uint8_t* raw_addr = reinterpret_cast<uint8_t*>(copy) + offset.Int32Value();
+           mirror::HeapReference<mirror::Object>* objref_addr =
+@@ -1872,7 +1872,7 @@ static bool EnsureDirectoryExists(const std::string& directory, std::string* err
+ }
+ 
+ bool RuntimeImage::WriteImageToDisk(std::string* error_msg) {
+-  if (gPageSize != kMinPageSize) {
++  if (gPageSize != kElfSegmentAlignment) {
+     *error_msg = "Writing runtime image is only supported on devices with 4K page size";
+     return false;
+   }
+diff --git a/art/runtime/stack.cc b/art/runtime/stack.cc
+index c3130b3..3769fa1 100644
+--- a/art/runtime/stack.cc
++++ b/art/runtime/stack.cc
+@@ -213,7 +213,7 @@ ObjPtr<mirror::Object> StackVisitor::GetThisObject() const {
+       if (!GetVReg(m, reg, kReferenceVReg, &value)) {
+         return nullptr;
+       }
+-      return reinterpret_cast<mirror::Object*>(value);
++      return HeapAddress<mirror::Object>(value);
+     }
+   }
+ }
+@@ -281,9 +281,8 @@ bool StackVisitor::GetVReg(ArtMethod* m,
+     }
+     if (kind == kReferenceVReg) {
+       // Perform a read barrier in case we are in a different thread and GC is ongoing.
+-      mirror::Object* out = reinterpret_cast<mirror::Object*>(static_cast<uintptr_t>(*val));
++      mirror::Object* out = HeapAddress<mirror::Object>(*val);
+       uintptr_t ptr_out = reinterpret_cast<uintptr_t>(GcRoot<mirror::Object>(out).Read());
+-      DCHECK_LT(ptr_out, std::numeric_limits<uint32_t>::max());
+       *val = static_cast<uint32_t>(ptr_out);
+     }
+     return result;
+diff --git a/art/runtime/thread-inl.h b/art/runtime/thread-inl.h
+index 432453e..7f37a0b 100644
+--- a/art/runtime/thread-inl.h
++++ b/art/runtime/thread-inl.h
+@@ -44,7 +44,8 @@ inline size_t Thread::GetStackOverflowProtectedSize() {
+   // The kMemoryToolStackGuardSizeScale is expected to be 1 when ASan is not enabled.
+   // As the function is always inlined, in those cases each function call should turn
+   // into a simple reference to gPageSize.
+-  return kMemoryToolStackGuardSizeScale * gPageSize;
++  // macOS can only protect 16 KB at a time; InitStack() aligns the region to that.
++  return RoundUp(kMemoryToolStackGuardSizeScale * gPageSize, 16 * KB);
+ }
+ 
+ inline ObjPtr<mirror::Object> Thread::DecodeJObject(jobject obj) const {
+diff --git a/art/runtime/thread.cc b/art/runtime/thread.cc
+index 5bd97eb..1e99205 100644
+--- a/art/runtime/thread.cc
++++ b/art/runtime/thread.cc
+@@ -155,7 +155,9 @@ static constexpr bool kVerifyImageObjectsMarked = kIsDebugBuild;
+ static const char* kThreadNameDuringStartup = "<native thread without managed peer>";
+ 
+ void Thread::InitCardTable() {
+-  tlsPtr_.card_table = Runtime::Current()->GetHeap()->GetCardTable()->GetBiasedBegin();
++  // Moved by the heap base, so compiled code finds the card from the low 32 bits of a reference.
++  tlsPtr_.card_table = Runtime::Current()->GetHeap()->GetCardTable()->GetBiasedBegin() +
++                       (kHeapBase >> gc::accounting::CardTable::kCardShift);
+ }
+ 
+ static void UnimplementedEntryPoint() {
+@@ -1380,7 +1382,7 @@ bool Thread::InitStack(uint8_t* read_stack_base, size_t read_stack_size, size_t
+   // The thread won't be able to do much with this stack: even the GC takes between 8K and 12K.
+   DCHECK_ALIGNED_PARAM(static_cast<size_t>(GetStackOverflowProtectedSize()),
+                        static_cast<int32_t>(gPageSize));
+-  size_t min_stack = GetStackOverflowProtectedSize() +
++  size_t min_stack = 2 * GetStackOverflowProtectedSize() +  // twice: one to align the region
+       RoundUp(GetStackOverflowReservedBytes(kRuntimeQuickCodeISA) + 4 * KB, gPageSize);
+   if (read_stack_size <= min_stack) {
+     // Note, as we know the stack is small, avoid operations that could use a lot of stack.
+@@ -1419,12 +1421,13 @@ bool Thread::InitStack(uint8_t* read_stack_base, size_t read_stack_size, size_t
+     // to install our own region so we need to move the limits
+     // of the stack to make room for it.
+ 
+-    SetStackBegin<stack_type>(
+-        GetStackBegin<stack_type>() + read_guard_size + GetStackOverflowProtectedSize());
+-    SetStackEnd<stack_type>(
+-        GetStackEnd<stack_type>() + read_guard_size + GetStackOverflowProtectedSize());
+-    SetStackSize<stack_type>(
+-        GetStackSize<stack_type>() - (read_guard_size + GetStackOverflowProtectedSize()));
++    uint8_t* old_begin = GetStackBegin<stack_type>();
++    size_t moved = static_cast<size_t>(
++        AlignUp(old_begin + read_guard_size, GetStackOverflowProtectedSize()) - old_begin) +
++        GetStackOverflowProtectedSize();
++    SetStackBegin<stack_type>(old_begin + moved);
++    SetStackEnd<stack_type>(GetStackEnd<stack_type>() + moved);
++    SetStackSize<stack_type>(GetStackSize<stack_type>() - moved);
+ 
+     InstallImplicitProtection<stack_type>();
+   }
+@@ -4345,6 +4348,7 @@ class ReferenceMapVisitor : public StackVisitor {
+             LOG(FATAL) << "Found an unsaved callee-save register " << i << " (null GPRAddress) "
+                        << "set in register_mask=" << register_mask << " at " << DescribeLocation();
+           }
++          *ref_addr = FromManaged(*ref_addr);  // Only the low 32 bits count in a register.
+           if (*ref_addr != nullptr) {
+             vreg_info.VisitRegister(ref_addr, i, this);
+           }
+diff --git a/art/runtime/thread.h b/art/runtime/thread.h
+index 8ce9854..0998620 100644
+--- a/art/runtime/thread.h
++++ b/art/runtime/thread.h
+@@ -28,6 +28,7 @@
+ #include "base/atomic.h"
+ #include "base/bit_field.h"
+ #include "base/bit_utils.h"
++#include "base/heap_base.h"
+ #include "base/locks.h"
+ #include "base/macros.h"
+ #include "base/pointer_size.h"
+@@ -1336,7 +1337,7 @@ class EXPORT Thread {
+   static mirror::Throwable* GetDeoptimizationException() {
+     // Note that the mirror::Throwable must be aligned to kObjectAlignment or else it cannot be
+     // represented by ObjPtr.
+-    return reinterpret_cast<mirror::Throwable*>(0x100);
++    return HeapAddress<mirror::Throwable>(0x100);
+   }
+ 
+   // Currently deoptimization invokes verifier which can trigger class loading
+diff --git a/external/vixl/src/aarch64/macro-assembler-aarch64.cc b/external/vixl/src/aarch64/macro-assembler-aarch64.cc
+index e18f846..db9f8a6 100644
+--- a/external/vixl/src/aarch64/macro-assembler-aarch64.cc
++++ b/external/vixl/src/aarch64/macro-assembler-aarch64.cc
+@@ -1921,6 +1921,10 @@ void MacroAssembler::LoadStoreMacro(const CPURegister& rt,
+   //  * 1 instruction to update the base
+   MacroEmissionCheckScope guard(this);
+ 
++  if (addr.GetBaseBits() != 0) {
++    orr(addr.GetBaseRegister(), addr.GetBaseRegister(), Operand(addr.GetBaseBits()));
++  }
++
+   int64_t offset = addr.GetOffset();
+   unsigned access_size = CalcLSDataSize(op);
+ 
+@@ -1972,6 +1976,10 @@ void MacroAssembler::LoadStorePairMacro(const CPURegister& rt,
+   //  * 1 instruction to update the base
+   MacroEmissionCheckScope guard(this);
+ 
++  if (addr.GetBaseBits() != 0) {
++    orr(addr.GetBaseRegister(), addr.GetBaseRegister(), Operand(addr.GetBaseBits()));
++  }
++
+   int64_t offset = addr.GetOffset();
+   unsigned access_size = CalcLSPairDataSize(op);
+ 
+diff --git a/external/vixl/src/aarch64/operands-aarch64.h b/external/vixl/src/aarch64/operands-aarch64.h
+index 08ee4a6..f01a2db 100644
+--- a/external/vixl/src/aarch64/operands-aarch64.h
++++ b/external/vixl/src/aarch64/operands-aarch64.h
+@@ -445,6 +445,16 @@ class MemOperand {
+ 
+   void AddOffset(int64_t offset);
+ 
++  // droidcrate-engine: bits that the MacroAssembler's loads and stores (Ldr, Str, Ldp, Stp and their
++  // variants) set in the base register, in place, just before the access. The Assembler's own
++  // instructions ignore them.
++  uint64_t GetBaseBits() const { return base_bits_; }
++  MemOperand WithBaseBits(uint64_t bits) const {
++    MemOperand result = *this;
++    result.base_bits_ = bits;
++    return result;
++  }
++
+   bool IsValid() const {
+     return base_.IsValid() &&
+            ((addrmode_ == Offset) || (addrmode_ == PreIndex) ||
+@@ -468,6 +478,7 @@ class MemOperand {
+   Shift shift_;
+   Extend extend_;
+   unsigned shift_amount_;
++  uint64_t base_bits_ = 0;
+ };
+ 
+ // SVE supports memory operands which don't make sense to the core ISA, such as

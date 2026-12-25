@@ -1,0 +1,28 @@
+# droidcrate-engine
+
+Runs Android 15 on an Apple Silicon Mac as ordinary macOS processes, without a virtual machine. Experimental.
+It needs macOS 14.4 or newer and Apple's command line tools (`xcode-select --install`).
+
+[droidcrate](https://github.com/chingiz/droidcrate) installs and starts it:
+
+```sh
+droidcrate up
+droidcrate run app.apk --native
+```
+
+By hand: `scripts/setup.sh` downloads Android (694 MB, 2 GB on disk) and prepares it, and `bin/droidcrate-engine --help`
+lists the commands.
+
+This version isn't signed by Apple yet. If you downloaded it with a browser, macOS warns about it; `droidcrate up`
+installs it without that, and checks that it is the right file.
+
+It is free for personal use, see the [license](LICENSE). Some parts are other people's work under their own licenses:
+[THIRD-PARTY.md](THIRD-PARTY.md). The source is at [github.com/chingiz/droidcrate-engine](https://github.com/chingiz/droidcrate-engine).
+
+| Folder | What it is |
+| --- | --- |
+| `bin/` | the program |
+| `scripts/` | the setup |
+| `art/prebuilt/` | Android's runtime (ART), changed to run on macOS |
+| `camera/` | the camera that Android sees |
+| `openjdk-source/` | the source of the two files in `art/prebuilt/` that are under the GPL |

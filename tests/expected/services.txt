@@ -1,0 +1,42 @@
+find the service by name                                 ok
+a name nobody has                                        ok
+ping                                                     ok
+strings, arrays and numbers                              ok
+the service knows who calls                              ok
+it writes into our file                                  ok
+it calls us back during our call                         ok
+our object goes when nobody needs it                     ok
+it makes us a new object                                 ok
+and that one another                                     ok
+both go when we let go                                   ok
+an error with a message                                  ok
+a call it doesn't know: -74
+500 calls that don't wait                                ok
+400 KB each way                                          ok
+dump: 0 number 100, 1 arguments: --all
+eight slow calls side by side                            ok
+1,200 calls from four threads                            ok
+watch for its death                                      ok
+it dies during a call: -32
+and we are told                                          ok
+a call after that: -32
+servicemanager has forgotten it                          ok
+exit 0
+--- service
+Found 2 services:
+0	dce.test.echo: [dce.test.IEcho]
+1	manager: [android.os.IServiceManager]
+Service dce.test.echo: found
+Result: Parcel(	
+0x00000000: 00000002 00690068 00000000 00000002 '....h.i.........'
+0x00000010: 00000005 00000006 00000000 40080000 '...............@'
+0x00000020: fffffff7 ffffffff                   '........        ')
+Result: Parcel(Error: 0xffffffffffffffb6 "Not a data message")
+--- dumpsys
+Currently running services:
+  dce.test.echo
+  manager
+number 100, 2 arguments: one
+Found 1 services:
+0	manager: [android.os.IServiceManager]
+without servicemanager, clients wait for it

@@ -1,0 +1,228 @@
+# droidcrate-engine
+
+Runs Android 15 on an Apple Silicon Mac as ordinary macOS processes. No VM, no emulator, no Hypervisor.framework, no
+dependencies: C and assembly, built with Apple's command line tools.
+
+It starts Android from a system image in about 5 seconds, with Android's own `init`, `zygote` and `system_server`. `adb`
+connects, apps install and open, and the engine shows the screen in a window of its own. An idle Android takes about 1.2 GB
+of memory. It is the `native` backend of [droidcrate](https://github.com/chingiz/droidcrate).
+
+**It is an experiment.** Read the [known gaps](#known-gaps) before you rely on it.
+
+Free for personal use: see the [license](LICENSE).
+
+## Install
+
+The easy way is droidcrate, which installs the engine and gives you one command for everything:
+
+```sh
+droidcrate up
+droidcrate run app.apk --native
+```
+
+Or from source. You need an Apple Silicon Mac with macOS 14.4 or newer and Apple's command line tools
+(`xcode-select --install`):
+
+```sh
+git clone https://github.com/chingiz/droidcrate-engine
+cd droidcrate-engine
+./scripts/setup.sh
+```
+
+This builds the engine, downloads Android 15 (694 MB from Docker Hub, as published by
+[redroid](https://github.com/remote-android/redroid-doc); 2 GB on disk) and prepares it, which takes some seconds. It needs no
+Docker. To update, run `git pull` and `./scripts/setup.sh` again; Android isn't downloaded twice.
+
+A clone next to a clone of droidcrate is found by it.
+
+## Use it
+
+Boot Android and use it with the `adb` you have:
+
+```sh
+mkdir -p ~/my-android
+./build/droidcrate-engine boot --instance ~/my-android --port 5650    # --size 1080x2400@420 --fps 30; runs until stopped
+./build/droidcrate-engine window ~/my-android                         # show the screen; closing it leaves Android running
+adb connect 127.0.0.1:5650
+adb -s 127.0.0.1:5650 install app.apk
+./build/droidcrate-engine --instance ~/my-android sh                  # a root shell inside
+./build/droidcrate-engine --instance ~/my-android ip link set eth0 down   # take it offline
+./build/droidcrate-engine status ~/my-android                         # does it run?
+./build/droidcrate-engine stop ~/my-android
+```
+
+The folder holds that Android's data. Several can run at the same time, each with its own folder and port.
+What went wrong inside is in `run/engine.log`, with the callers of each crash. `run/kmsg` is Linux's log.
+An Android keeps the build of the engine it was started with (`run/droidcrate-engine`), so an update doesn't disturb it.
+
+In the window the mouse is a finger, scrolling drags, pinching uses two fingers, and a right click or Escape goes back.
+Command with B, H, S, P is Back, Home, Recent Apps, Power; with R it rotates, with V it types the clipboard's text, with
+the up and down arrows it changes the volume.
+
+Single Android programs run too, without starting Android:
+
+```sh
+./build/droidcrate-engine toybox uname -a
+./build/droidcrate-engine sh     # Android's shell
+./build/droidcrate-engine --trace toybox true    # every system call
+```
+
+## How it works
+
+- The loader maps the program and Android's `linker64`; the linker loads the libraries as usual.
+- As code is mapped, `src/patch.c` rewrites the few instructions that can't work here: system calls,
+  and reads of the thread pointer, because macOS overwrites that register (`tests/cpu.c`).
+  Everything else runs untouched, at full speed. This includes apps' own libraries, and code that is made while running:
+  a page is looked at when it is about to run for the first time.
+- `src/cache.c` keeps the rewritten code in `~/Library/Caches/droidcrate-engine` (about 400 MB; it can be deleted
+  at any time), so that processes share it and don't start by rewriting it.
+- A rewritten system call jumps to `src/entry.S`, then to a C function in `src/sys*.c` that does the
+  same thing with macOS calls.
+- Android has 4 KB pages compiled in and macOS has 16 KB pages. `src/sys_mem.c` keeps track of the
+  quarters of pages that are shared between mappings.
+- A compiler needs memory it can write and run. ART maps one file twice, once for each;
+  macOS won't run pages of an unsigned file, so `src/sys_mem.c` puts ordinary shared memory behind both.
+- Binder, the way Android's processes call each other, is a driver in Linux's kernel. Here it is a
+  small process of its own (`src/broker.c`). `src/binder.c` turns what a process asks of `/dev/binder`
+  into one Mach message, and the broker puts the contents straight into the receiver's buffer. The first
+  process that opens binder starts the broker, and it leaves five seconds after the last one is gone.
+- `src/files.c`: `epoll` and timers are macOS kqueues, and an `eventfd` is a FIFO without a name.
+- What Linux shares between processes (users, mounts, control groups, the network's state) is in one file
+  that every process maps, `src/world.c`. There is no daemon for it.
+- `src/mount.c` remembers mounts as "this Android path shows that folder", and `src/path.c` follows them.
+  Apexes, Android's packages of system files, are used unpacked. `src/proc.c` makes up `/proc`, `/sys` and control groups.
+- `src/socket.c` and `src/netlink.c`: sockets are the Mac's, so Android uses the Mac's network directly. It sees
+  one Ethernet card. Name lookups go to the first IPv4 name server in the Mac's `/etc/resolv.conf`. Android's
+  `localhost` is the Mac's, and so is its own address 10.0.2.2, which means the Mac on Google's emulator too.
+- `src/bpf.c` accepts Android's network filters and stores their tables, but never runs them.
+- `src/quirks.c` lists the functions in Android's files that are replaced by a fixed answer.
+- `src/window.c`: the display driver hands every finished picture to the window as shared memory. Nothing is encoded, and
+  while no window is open Android doesn't put pictures together. `src/input.c` is a touchscreen and a set of keys, as
+  Linux input devices, that the window writes to.
+
+Android's runtime (ART) is a rebuilt one, because macOS doesn't allow its heap where it normally is
+([art/README.md](art/README.md)). The back and front camera show a test pattern; they are a program of ours that Android
+starts like a phone maker's (`camera/`).
+
+## Measurements
+
+On an M5 MacBook Air with macOS 27.2, December 2026. For comparison, the same Android 15 in a Linux VM on the same Mac.
+
+| | Android in a VM | This engine |
+| --- | --- | --- |
+| From nothing to a booted Android | 15 s, or 5.3–6.4 s if the VM is up | 5.1 s; 5.2 s with a new instance |
+| Open an app (`TotalTime`, not running before) | 340 ms | 353–368 ms |
+| Memory with an app open, idle | 4.2 GB | 1.2 GB |
+| CPU when idle, of one core | 2.0 % | 1.8 % |
+| Checks passed, of 15 | 14 | 14 |
+
+The checks are droidcrate's: permission dialogs, several processes, WebView, camera, location, deep links, going offline,
+tablet size and so on. The one that fails needs Google Play services.
+
+1.2 GB is what the Mac gets back when the engine's Android stops. Adding up its 84 processes with Apple's `footprint` gives
+1.8 GB, because pages that several processes share are counted more than once.
+
+Drawing is done by the CPU. Fast scrolling takes 0.4 cores at 15 pictures per second, 1.6 at 30 (the default) and 3.1 at 60.
+The window itself adds 3 % of a core, and nothing when the picture stands still.
+
+<details>
+<summary>Single operations</summary>
+
+| Android programs, median of 5 | VM | Engine |
+| --- | --- | --- |
+| gzip 10 MB | 881 ms | 885 ms |
+| sort 200,000 lines | 338 ms | 310 ms |
+| shell loop, 100,000 steps | 104 ms | 108 ms |
+| hash 50 MB through pipes | 29 ms | 42 ms |
+| start 50 programs | 81 ms | 327 ms |
+| fork 200 times | 45 ms | 113 ms |
+| list 1,900 files with details | 6 ms | 21 ms |
+
+| Binder, median of 5 | VM | Engine |
+| --- | --- | --- |
+| A call and its reply, 100 bytes | 15.3 µs | 13.9 µs |
+| Ping through Android's library | 15.9 µs | 14.2 µs |
+| 400 KB there and back | 370 µs | 273 µs |
+
+| Java (`tests/java/Speed.java`), best of several rounds | VM | Engine |
+| --- | --- | --- |
+| Integer loop, per step | 0.9 ns | 0.9 ns |
+| Follow a linked list, per item | 0.8 ns | 1.5 ns |
+| Create and collect objects, each | 8.1 ns | 6.5 ns |
+| HashMap put and get | 20.6 ns | 16.4 ns |
+| Build a string | 64 ns | 58 ns |
+| Sort, per number | 37 ns | 39 ns |
+| Call into C (`System.nanoTime`) | 15 ns | 24 ns |
+| Throw and catch an exception | 0.52 µs | 0.56 µs |
+| Null pointer exception | 2.1 µs | 5.1 µs |
+| Start and join a thread | 40 µs | 48 µs |
+| Hand a value to another thread and back | 15 µs | 10 µs |
+| Write and read a 4 KB file | 51 µs | 43 µs |
+| Full garbage collection, nearly empty heap | 1.7 ms | 3.0 ms |
+| Start, print a line, exit (no boot image) | 65 ms | 172 ms |
+
+The linked list shows what the moved heap costs: one more instruction per step.
+
+</details>
+
+## Known gaps
+
+- Google Play services are missing.
+- In the window, only the letters of an American keyboard can be typed. Pinching and pasting haven't been tried yet.
+- No debuggers (`ptrace`), so Android writes no crash reports of native code; see `run/engine.log`. A program may ask to
+  be traced by its parent, as anti-tamper code does, but nobody can trace it. System call filters of apps have no effect.
+- Programs that aren't position-independent can't run, because macOS doesn't allow their addresses.
+- Network filters don't run: data limits, blocking single apps and VPN rules have no effect. `DnsResolver`, a newer
+  way to look up names, fails; the usual one works. `ping` doesn't work. Only IPv4 name servers are used.
+- Apps' private views of the storage are ignored: an app can see that other apps' folders exist.
+- `inotify` never reports anything. Signals above 31 to other processes are ignored. Threads can't have file tables of their own.
+- There is no Bluetooth. Video playback hasn't been tried.
+- Android's code is visibly changed in memory, so a program that hashes its own code notices.
+  BoringSSL's startup check does and is switched off; anti-tamper code in apps may too.
+- A missing system call is reported by name.
+- Binder can't freeze processes, doesn't warn about processes that send too many one-way calls, and
+  passes on no thread priorities. Callers' security context is always `unconfined`.
+  Only one thread of a process can wait for binder with `poll` or `epoll`.
+- Timers, epolls and binder descriptors can't be sent to another process. macOS doesn't allow it for kqueues.
+- Users are only what Android believes: files aren't protected from other users.
+- Memory that is writable and executable at the same time works, but is slow. If new code is written through a second
+  view into a page that has run already, it isn't rewritten.
+- A signal that arrives just before a blocking call starts is only handled when the call ends. Binder doesn't have this problem.
+- A 4 KB guard page inside a 16 KB page doesn't stop anything. ART's own guards are 16 KB.
+
+## Tests
+
+```sh
+./scripts/test.sh                        # compares with what real Linux said (tests/expected); needs the Android NDK
+./scripts/test.sh commands               # only shell commands; doesn't need it
+./scripts/probes.sh ~/my-android 5650    # droidcrate's 15 checks on a started Android; needs its test project
+./scripts/bench.sh ~/other-android 5651  # boot, app start, install, CPU and memory
+```
+
+Java without starting Android:
+
+```sh
+./scripts/java.sh Hello                          # tests/java/Hello.java -> build/java/hello.dex
+./scripts/art.sh build/java/hello.dex Hello
+./scripts/log.sh                                 # what it wrote to Android's log
+```
+
+## License
+
+droidcrate-engine is free for personal use under its own [license](LICENSE). For anything else, ask first in an
+[issue](https://github.com/chingiz/droidcrate-engine/issues).
+
+`art/`, `openjdk-source/` and `camera/` have licenses of their own, see [THIRD-PARTY.md](THIRD-PARTY.md). `rootfs/`, which the
+setup makes, holds Google's and others' files under their licenses and is never committed.
+
+## Release
+
+```sh
+echo 0.2.1 > VERSION
+scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.2.1-arm64.tar.gz
+scripts/dist.sh "Developer ID Application: NAME (TEAM)" PROFILE   # the same, signed and notarized by Apple
+```
+
+Upload it as release `v0.2.1` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
+a login saved by `xcrun notarytool store-credentials PROFILE`. The first signed version also needs `ENGINE_TEAM` in droidcrate,
+and the note about signing taken out of `dist/README.md`.
