@@ -28,6 +28,15 @@ of the two files under the GPL, and what is needed to build them, is in [openjdk
 `camera/` is droidcrate's camera for Android, under the [Apache-2.0](camera/LICENSE) license. The built program contains
 code from the Android Open Source Project and LLVM's C++ library: see [camera/NOTICE](camera/NOTICE).
 
+## Google Play services
+
+`google/droidcrate-google.jar` contains one class of the Android Open Source Project, `PackageInfoUtils`, taken from the
+Android below with one call added in December 2026. It is under the
+[Apache-2.0](art/prebuilt/licenses/Apache-2.0.txt) license.
+
+`scripts/google.sh` downloads [microG](https://github.com/microg/GmsCore)'s apps, by the microG project team (Apache-2.0). They
+aren't part of droidcrate-engine. Google Play is a trademark of Google LLC; neither project is connected with Google.
+
 ## Android itself
 
 The setup downloads Android 15 as published by the [redroid](https://github.com/remote-android/redroid-doc) project. It

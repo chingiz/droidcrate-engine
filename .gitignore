@@ -7,3 +7,8 @@ art-src.tmp/
 rootfs.ready
 android.tar.gz
 camera/aidl-src/
+rootfs-google/
+rootfs-google.tmp/
+rootfs-google.old/
+rootfs-google.ready
+google/apps/

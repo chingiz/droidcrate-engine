@@ -28,7 +28,7 @@ for p in $location; do sh_ pm grant $pkg "$p"; done
 
 if part basic; then
   probe sanity "$tests#sanity"
-  probe gms "$tests#gmsInstalled"
+  probe gms "$tests#gmsUsable"
   probe camera "$tests#cameraPresent"
   probe multiprocess "$tests#remoteProcessService"
 fi

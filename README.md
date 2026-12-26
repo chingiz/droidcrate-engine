@@ -63,6 +63,15 @@ Command with B, H, S, P is Back, Home, Recent Apps, Power; with R the phone turn
 the up and down arrows it changes the volume, with Shift-S it saves a screenshot to the Desktop, and with 4 it gets as large
 as fits. Window > Show Frame takes the frame away. Size and place are kept in the file `window` in the instance's folder.
 
+For apps that use Google Play services there is [microG](https://microg.org), an open replacement:
+
+```sh
+./scripts/google.sh                                                   # once: downloads it (113 MB) and makes rootfs-google/
+./build/droidcrate-engine boot --root rootfs-google --instance ~/my-android --port 5650
+```
+
+An instance can be started with and without it. Its data stays: Android takes the change for an update of itself.
+
 Single Android programs run too, without starting Android:
 
 ```sh
@@ -107,6 +116,11 @@ Single Android programs run too, without starting Android:
   them, and that holding Power opens the power menu. Android's camera app gets its picture at the top and its buttons above
   Android's own; it was made for shorter screens, and before Android 15 drew apps behind its bars.
 
+- `google/` makes microG a part of Android, in a copy of its files. Apps check that Google signed Play services, so Android
+  has to show them Google's signature for microG. The rule for that is as narrow as LineageOS's: only for its two packages, and
+  only if microG's own key signed them. It is one small file that Android's server loads before its own classes
+  (`GoogleSignature.java`, `Patch.java`). The rest are lists of what microG may do, and its settings at the start.
+
 Android's runtime (ART) is a rebuilt one, because macOS doesn't allow its heap where it normally is
 ([art/README.md](art/README.md)). The back and front camera are a program of ours that Android
 starts like a phone maker's (`camera/`).
@@ -130,7 +144,7 @@ On an M5 MacBook Air with macOS 27.2, December 2026. For comparison, the same An
 | Checks passed, of 15 | 14 | 14 |
 
 The checks are droidcrate's: permission dialogs, several processes, WebView, camera, location, deep links, going offline,
-tablet size and so on. The one that fails needs Google Play services.
+tablet size and so on. The one that fails needs Google Play services; with microG it passes, too.
 
 1.2 GB is what the Mac gets back when the engine's Android stops. Adding up its 84 processes with Apple's `footprint` gives
 1.8 GB, because pages that several processes share are counted more than once.
@@ -180,7 +194,8 @@ The linked list shows what the moved heap costs: one more instruction per step.
 
 ## Known gaps
 
-- Google Play services are missing.
+- Google Play services are microG's, if you switch them on: there is no Play Store, no buying in apps and no Play Integrity, and
+  what microG hasn't rebuilt is missing.
 - In the window, only the letters of an American keyboard can be typed. Pinching and pasting haven't been tried yet.
 - No debuggers (`ptrace`), so Android writes no crash reports of native code; see `run/engine.log`. A program may ask to
   be traced by its parent, as anti-tamper code does, but nobody can trace it. System call filters of apps have no effect.
@@ -210,6 +225,7 @@ The linked list shows what the moved heap costs: one more instruction per step.
 ./scripts/test.sh                        # compares with what real Linux said (tests/expected); needs the Android NDK
 ./scripts/test.sh commands               # only shell commands; doesn't need it
 ./scripts/test-android.sh                # starts a new Android: shared storage, cameras, video; needs the Android SDK
+./scripts/test-google.sh                 # starts a new Android with microG: Google's libraries for maps, location and more
 ./scripts/probes.sh ~/my-android 5650    # droidcrate's 15 checks on a started Android; needs its test project
 ./scripts/bench.sh ~/other-android 5651  # boot, app start, install, CPU and memory
 ```
@@ -233,11 +249,11 @@ setup makes, holds Google's and others' files under their licenses and is never 
 ## Release
 
 ```sh
-echo 0.2.2 > VERSION
-scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.2.2-arm64.tar.gz
+echo 0.3.0 > VERSION
+scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.3.0-arm64.tar.gz
 scripts/dist.sh "Developer ID Application: NAME (TEAM)" PROFILE   # the same, signed and notarized by Apple
 ```
 
-Upload it as release `v0.2.2` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
+Upload it as release `v0.3.0` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
 a login saved by `xcrun notarytool store-credentials PROFILE`. The first signed version also needs `ENGINE_TEAM` in droidcrate,
 and the note about signing taken out of `dist/README.md`.

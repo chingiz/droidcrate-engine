@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- microG's settings at the start; its app (microG Settings) can change them. Push messages need the first two:
+     Android introduces itself to Google and keeps a connection to its push server. The third is for apps that look up
+     the address of a place: microG asks OpenStreetMap. -->
+<map>
+    <boolean name="checkin_enable_service" value="true"/>
+    <boolean name="gcm_enable_mcs_service" value="true"/>
+    <boolean name="location_geocoder_nominatim" value="true"/>
+</map>

@@ -291,6 +291,7 @@ int boot(int argc, char **argv) {
         else if (!strcmp(argv[i], "--set") && i + 1 < argc && more < 30) extra[more++] = argv[++i];
         else if (!strcmp(argv[i], "--trace")) opt.trace = 1;
         else if (!strcmp(argv[i], "--trace-only") && i + 1 < argc) only = argv[++i];
+        else if (!strcmp(argv[i], "--root") && i + 1 < argc) { if (!realpath(argv[++i], opt.root) || strlen(opt.root) > 700) die("no Android files at %s", argv[i]); }
         else die("boot doesn't know %s", argv[i]);
     }
     char path[1100];

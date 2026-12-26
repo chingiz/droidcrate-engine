@@ -11,7 +11,8 @@ droidcrate run app.apk --native
 ```
 
 By hand: `scripts/setup.sh` downloads Android (694 MB, 2 GB on disk) and prepares it, and `bin/droidcrate-engine --help`
-lists the commands.
+lists the commands. `scripts/google.sh` adds microG, the open replacement for Google Play services (113 MB); start Android with
+`boot --root rootfs-google` to use it.
 
 This version isn't signed by Apple yet. If you downloaded it with a browser, macOS warns about it; `droidcrate up`
 installs it without that, and checks that it is the right file.
@@ -26,4 +27,5 @@ It is free for personal use, see the [license](LICENSE). Some parts are other pe
 | `art/prebuilt/` | Android's runtime (ART), changed to run on macOS |
 | `camera/` | the camera that Android sees |
 | `phone/` | fits Android and its camera app to the phone in the window, for example to its round corners |
+| `google/` | what makes microG a part of Android |
 | `openjdk-source/` | the source of the two files in `art/prebuilt/` that are under the GPL |
