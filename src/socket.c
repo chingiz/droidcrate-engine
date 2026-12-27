@@ -284,7 +284,7 @@ SYS(socket) {
     UNUSED;
     int type = (int)b & 15, fam = family_in((int)a);
     if (a == 16) return netlink_open((int)c, b);
-    if (a == 17) return netlink_open(-1, b);  // raw network packets: nobody ever sends any
+    if (a == 17 || a == 15) return netlink_open(-1, b);  // raw network packets, keys: nobody ever sends any; netd only opens and closes one of the second kind
     if (fam <= 0) return -97;
     if (fam == AF_UNIX) {
         int kind = type == 5 ? SEQUENCE : type == 2 || type == 3 ? DATAGRAM : 0;
@@ -295,6 +295,7 @@ SYS(socket) {
     if (type > 3) return -94;
     int fd = socket(fam, type, type == 3 && c == 255 ? IPPROTO_RAW : (int)c);
     if (fd < 0 && type == 3 && errno == EPERM && (c == 1 || c == 58)) fd = socket(fam, SOCK_DGRAM, (int)c);  // ping
+    if (fd >= 0 && type == 2 && c == 1) setsockopt(fd, IPPROTO_IP, IP_STRIPHDR, &(int){1}, 4);  // so does Linux
     return fd < 0 ? err(-1) : finish(fd, 0, b);
 }
 SYS(socketpair) {
@@ -331,6 +332,8 @@ SYS(bind) {
         v6->sin6_addr = (struct in6_addr)IN6ADDR_LOOPBACK_INIT;
         if (!only) inet_pton(AF_INET6, "::ffff:127.0.0.1", &v6->sin6_addr);
     }
+    // As root, old versions' adbd also wants the port of the Mac's own adb. Nobody calls it there.
+    if (world->api < 31 && type == SOCK_STREAM && m.ss_family == AF_INET && v4->sin_port == htons(5037)) v4->sin_port = 0;
     return err(bind((int)a, (struct sockaddr *)&m, n));
 }
 SYS(listen) { UNUSED; return err(listen((int)a, b < 16 ? 16 : (int)b)); }
@@ -344,6 +347,11 @@ SYS(connect) {
         long r = unix_find((void *)b, c, folder, name);
         if (r) return r;
         r = unix_connect((int)a, folder, name);
+        // Android 7 to 9 start faster here than their network service, and would try again only after 5 seconds
+        for (int i = 0; r == -111 && i < 200 && world->api < 29 && !strcmp(((struct linux_un *)b)->path, "/dev/socket/netd"); i++) {
+            usleep(10000);
+            r = unix_connect((int)a, folder, name);
+        }
         return r == -2 && !((struct linux_un *)b)->path[0] ? -111 : r;
     }
     struct sockaddr_storage m;
@@ -556,9 +564,9 @@ static long recv_msg(struct thread *t, int fd, struct linux_msg *l, int flags) {
         memcpy(c + used + sizeof(struct linux_cmsg), fds, n * 4);
         used += L_ALIGN(sizeof(struct linux_cmsg) + n * 4);
     }
-    if (l->control && !netlink && !end && wants_cred(fd) && r >= 0 && (r || kind)) {
-        struct cred w = {head.pid, head.uid, head.gid};
-        if (!kind) peer_of(fd, &w);
+    if (l->control && !end && wants_cred(fd) && r >= 0 && (r || kind)) {
+        struct cred w = {head.pid, head.uid, head.gid};  // all 0 is the kernel: Android ignores news of the network from others
+        if (!kind && !netlink) peer_of(fd, &w);
         if (c_room >= used + sizeof(struct linux_cmsg) + sizeof w) {
             *(struct linux_cmsg *)(c + used) = (struct linux_cmsg){sizeof(struct linux_cmsg) + sizeof w, 1, 2};
             memcpy(c + used + sizeof(struct linux_cmsg), &w, sizeof w);
@@ -651,7 +659,7 @@ SYS(setsockopt) {
     UNUSED;
     int fd = (int)a, level = (int)b, name = (int)c, m_level;
     struct file *file = file_at(a);
-    if (file && file->kind == FILE_NETLINK) return netlink_option(file, level, name, (void *)d, e);
+    if (file && file->kind == FILE_NETLINK && !(level == 1 && name == 16)) return netlink_option(file, level, name, (void *)d, e);  // 16: SO_PASSCRED
     if (fcntl(fd, F_GETFD) < 0) return -9;
     if (level == 1 && name == 16) return err(setsockopt(fd, SOL_SOCKET, SO_DEBUG, (void *)d, 4));
     int m = option_in(level, name, &m_level);
@@ -699,7 +707,17 @@ SYS(getsockopt) {
         *len = sizeof w;
         return 0;
     }
-    if (level == 1 && name == 31) return -61;  // SO_PEERSEC
+    if (level == 1 && name == 31) {  // SO_PEERSEC
+        struct cred w;
+        peer_of(fd, &w);
+        struct proc *p = proc_find(pid_out((int)w.pid));
+        const char *is = p ? p->label : "u:r:kernel:s0";
+        uint32_t n = (uint32_t)strlen(is) + 1, room = (uint32_t)*len;
+        *len = (int)n;
+        if (room < n) return -34;
+        memcpy((void *)d, is, n);
+        return 0;
+    }
     if (netlink) { v = 1 << 20; goto number; }
     int m = option_in(level, name, &m_level);
     if (level == 1 && (m == SO_RCVTIMEO || m == SO_SNDTIMEO)) {

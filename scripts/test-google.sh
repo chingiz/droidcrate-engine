@@ -1,11 +1,11 @@
 #!/bin/bash
-# Development only: start a new Android with microG (rootfs-google/, from scripts/google.sh) and check Google Play services with
+# Development only: start a new Android with microG (rootfs-35-google/, from scripts/google.sh) and check Google Play services with
 # the app in tests/google: Google's own libraries for location, maps and more, and the connection to Google's push server.
 # Needs adb, the Android SDK, Android Studio's Java, Gradle and the internet. Takes half a minute.
-#   scripts/test-google.sh [PORT]
+#   scripts/test-google.sh [PORT]      ROOT=FOLDER: with other files of Android than rootfs-35/
 set -uo pipefail
 cd "$(dirname "$0")/.."
-port="${1:-5668}" serial="127.0.0.1:${1:-5668}" out="$PWD/build/test-google" engine=./build/droidcrate-engine
+port="${1:-5668}" serial="127.0.0.1:${1:-5668}" out="$PWD/build/test-google" root="${ROOT:-rootfs-35}" engine=./build/droidcrate-engine
 export JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}" ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 gradle="${GRADLE:-$(ls -d "$HOME"/.gradle/wrapper/dists/gradle-*/*/gradle-*/bin/gradle 2>/dev/null | sort -V | tail -1)}"
 within() { perl -e 'alarm shift; exec @ARGV' "$@"; }
@@ -14,7 +14,7 @@ sh_() { within 20 adb -s "$serial" shell "$@"; }
 make -s && scripts/google.sh || exit 1
 if [[ -d "$out/a" ]]; then "$engine" stop "$out/a" >/dev/null; fi
 rm -rf "$out/a"; mkdir -p "$out/a"
-"$engine" boot --root rootfs-google --instance "$out/a" --port "$port" >"$out/boot.log" 2>&1 &
+"$engine" boot --root "$root-google" --instance "$out/a" --port "$port" >"$out/boot.log" 2>&1 &
 trap '"$engine" stop "$out/a" >/dev/null' EXIT
 "$gradle" -q -p tests/google --project-cache-dir "$out/cache" assembleDebug 2>&1 | grep -v "^Note"; [[ "${PIPESTATUS[0]}" == 0 ]] || exit 1
 

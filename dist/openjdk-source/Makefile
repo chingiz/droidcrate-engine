@@ -16,8 +16,8 @@ ART_OPT
 TI   := $(patsubst ../%.cc,$(OUT)/%.o,$(wildcard ../openjdkjvmti/*.cc))
 CFG  := $(OUT)/cxx/__config_site $(OUT)/cxx/__configuration/availability.h
 LINK  = $(CXX) -shared -fuse-ld=lld -nostdlib++ -Wl,-soname,$(@F) -Wl,--no-undefined -Wl,--gc-sections -Wl,-z,max-page-size=16384 \
-  -Wl,--build-id=sha1 -Wl,--exclude-libs,ALL -L$(ENGINE)/art/prebuilt -L$(ENGINE)/rootfs/apex/com.android.art/lib64 \
-  -L$(ENGINE)/rootfs/system/lib64 -L$(ENGINE)/rootfs/apex/com.android.runtime/lib64/bionic -o $@ $^
+  -Wl,--build-id=sha1 -Wl,--exclude-libs,ALL -L$(ENGINE)/art/prebuilt -L$(ENGINE)/rootfs-35/apex/com.android.art/lib64 \
+  -L$(ENGINE)/rootfs-35/system/lib64 -L$(ENGINE)/rootfs-35/apex/com.android.runtime/lib64/bionic -o $@ $^
 
 all: $(OUT)/libopenjdkjvm.so $(OUT)/libopenjdkjvmti.so
 	$(LLVM)/bin/llvm-strip --strip-unneeded $^

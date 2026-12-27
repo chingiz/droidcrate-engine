@@ -132,11 +132,11 @@ int binder_device(const char *path) {
 }
 
 long binder_open(struct thread *t, int device, uint64_t flags) {
-    struct binder *b = calloc(1, sizeof *b);
+    struct binder *b = keep_new(sizeof *b);
     pthread_mutex_init(&b->lock, NULL);
     b->pid = getpid();
     int kq = kqueue();
-    if (kq < 0) { free(b); return err(-1); }
+    if (kq < 0) { keep_free(b); return err(-1); }
     mach_port_options_t o = {.flags = 0};
     if (mach_port_construct(mach_task_self(), &o, 0, &b->life)) die("no more Mach ports");
     struct kevent k;
@@ -160,7 +160,7 @@ void binder_close(struct binder *b) {
         mach_port_destruct(mach_task_self(), b->life, 0, 0);
     }
     if (b->rw) munmap(b->rw, PAGE_UP(b->size));
-    free(b);
+    keep_free(b);
 }
 
 // The buffer that messages arrive in: the broker writes, Android reads.
@@ -172,7 +172,7 @@ long binder_map(struct thread *t, struct file *f, uint64_t at, uint64_t len, int
     uint64_t size = len > 4 << 20 ? 4 << 20 : len;
     memory_object_size_t whole = PAGE_UP(size);
     mach_port_t entry = 0;
-    mach_vm_address_t rw = 0, ro = at;
+    mach_vm_address_t rw = place, ro = at;
     if (mach_make_memory_entry_64(mach_task_self(), &whole, 0, MAP_MEM_NAMED_CREATE | VM_PROT_READ | VM_PROT_WRITE, &entry, 0)) return -12;
     kern_return_t k = mach_vm_map(mach_task_self(), &rw, whole, 0, VM_FLAGS_ANYWHERE, entry, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
     if (!k) k = mach_vm_map(mach_task_self(), &ro, whole, 0, fixed ? VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE : VM_FLAGS_ANYWHERE, entry, 0, FALSE, VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE);
@@ -275,8 +275,8 @@ static void close_owned(struct binder *b, uint64_t buffer) {
     pthread_mutex_unlock(&b->lock);
     if (!found) return;
     for (uint32_t i = 0; i < found->count; i++) { file_close(found->fds[i]); close(found->fds[i]); }
-    free(found->fds);
-    free(found);
+    keep_free(found->fds);
+    keep_free(found);
 }
 
 // Files that came with a message: give them numbers here and put those into the message.
@@ -293,8 +293,8 @@ static void take_files(struct binder *b, struct msg *m, const struct answer *a, 
         memcpy(b->rw + slot.offset, &fd, 4);
         if (!slot.owned || fd < 0) continue;
         if (!own) {
-            own = calloc(1, sizeof *own);
-            own->fds = calloc(a->files, sizeof(int));
+            own = keep_new(sizeof *own);
+            own->fds = keep_new(a->files * sizeof(int));
             memcpy(&own->buffer, bytes + a->bytes - 64 + offsetof(struct txn_data, buffer), 8);  // the message comes last
         }
         own->fds[own->count++] = fd;
@@ -419,7 +419,7 @@ long binder_ioctl(struct thread *t, int fd, struct file *f, uint32_t cmd, uint64
     if (cmd == BINDER_VERSION) { *(int32_t *)arg = 8; return 0; }
     struct request q = {.op = B_CONTROL, .proc = b->proc, .cmd = cmd};
     uint32_t n = ARG_SIZE(cmd) > 24 ? 24 : ARG_SIZE(cmd);
-    if (cmd != BINDER_THREAD_EXIT && n) memcpy(q.arg, (void *)arg, n);
+    if (cmd != BINDER_THREAD_EXIT && n && (arg || cmd != 0x40046207)) memcpy(q.arg, (void *)arg, n);  // old service managers register with NULL
     uint8_t out[24];
     int32_t r = simple(t, &q, NULL, 0, out, NULL);
     if (r == -1000) return -22;

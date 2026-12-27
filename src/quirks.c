@@ -15,9 +15,6 @@ static const struct { const char *file, *symbol; uint32_t answer; } quirks[] = {
     {"linker64", "__dl_arc4random_uniform", 0},
     // BoringSSL hashes its own code at startup and stops the program if it changed. We change it.
     {"libcrypto.so", "BORINGSSL_integrity_test", 1},
-    // The software GPU compiles shaders to code that uses register x18, which macOS clears at every context switch.
-    // It has a switch for systems that reserve that register, like Android itself.
-    {"vulkan.pastel.so", "_ZN4llvm7AArch6422isX18ReservedByDefaultERKNS_6TripleE", 1},
 };
 _Static_assert(sizeof quirks / sizeof *quirks <= sizeof world->quirks / sizeof *world->quirks, "quirks");
 

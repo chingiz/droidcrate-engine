@@ -75,7 +75,7 @@ int linux_tid(void) {
 }
 
 struct thread *thread_new(void) {
-    struct thread *t = mmap(NULL, PAGE_UP(sizeof *t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    struct thread *t = mmap((void *)place, PAGE_UP(sizeof *t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     return t == MAP_FAILED ? NULL : t;
 }
 
@@ -97,6 +97,16 @@ struct thread *thread_find(int tid) {
     while (t && t->tid != tid) t = t->next;
     pthread_mutex_unlock(&threads_lock);
     return t;
+}
+
+// Stop all threads but this one, or let them go on
+void threads_hold(bool stop) {
+    if (stop) pthread_mutex_lock(&threads_lock);
+    for (struct thread *t = threads; t; t = t->next) {
+        if (pthread_equal(t->host, pthread_self())) continue;
+        if (stop) thread_suspend(pthread_mach_thread_np(t->host)); else thread_resume(pthread_mach_thread_np(t->host));
+    }
+    if (!stop) pthread_mutex_unlock(&threads_lock);
 }
 
 void thread_only_me(void) {
@@ -158,6 +168,31 @@ static void *thread_start(void *arg) {
 #define CLONE_CHILD_CLEARTID 0x200000
 #define CLONE_CHILD_SETTID 0x1000000
 
+// What a new process does first. Its memory is a copy of its parent's.
+static void child_begin(struct thread *t, int parent, uint64_t a, uint64_t stack, uint64_t tp, uint32_t *child_tid) {
+    proc_after_fork(parent);
+    thread_only_me();
+    signals_after_fork();
+    binder_after_fork(t);
+    files_after_fork();
+    if (stack) t->r.sp = stack;
+    if (a & CLONE_SETTLS) pthread_setspecific(KEY_TP, (void *)tp);
+    if (a & CLONE_CHILD_SETTID) *child_tid = (uint32_t)pid_in(getpid());
+    t->clear_tid = a & CLONE_CHILD_CLEARTID ? child_tid : NULL;
+}
+// The same for a child that was made by fork_clone()
+_Noreturn void fork_continue(struct thread *t, uint64_t own_tp, int parent, uint64_t a, uint64_t b, uint64_t d, uint64_t e) {
+    pthread_setspecific(KEY_TP, (void *)own_tp);
+    pthread_setspecific(KEY_THREAD, t);
+    pthread_setspecific(KEY_ENTRY, dce_entry);
+    dirs_after_clone();
+    child_begin(t, parent, a, b, d, (uint32_t *)e);
+    signals_after_clone();
+    signals_thread_start(t);
+    t->r.x[0] = 0;
+    dce_enter(t);
+}
+
 SYS(clone) {
     UNUSED;
     uint32_t *parent_tid = (uint32_t *)c, *child_tid = (uint32_t *)e;
@@ -188,20 +223,12 @@ SYS(clone) {
     if (a & 0x1000) return -22;  // CLONE_PIDFD
     int parent = getpid();
     mem_lock();
-    pid_t pid = fork();
+    pid_t pid = place ? fork_clone(t, a, b, d, e) : fork();
     mem_unlock();
     if (pid < 0) return err(-1);
     if (pid) proc_forked(pid);
     if (pid == 0) {
-        proc_after_fork(parent);
-        thread_only_me();
-        signals_after_fork();
-        binder_after_fork(t);
-        files_after_fork();
-        if (b) t->r.sp = b;
-        if (a & CLONE_SETTLS) pthread_setspecific(KEY_TP, (void *)d);
-        if (a & CLONE_CHILD_SETTID) *child_tid = (uint32_t)pid_in(getpid());
-        t->clear_tid = a & CLONE_CHILD_CLEARTID ? child_tid : NULL;
+        child_begin(t, parent, a, b, d, child_tid);
         return 0;
     }
     if (a & CLONE_PARENT_SETTID) *parent_tid = (uint32_t)pid;
@@ -234,7 +261,30 @@ SYS(setsid) { UNUSED; return err(setsid()); }
 SYS(zero) { UNUSED; return 0; }  // root's ids, and calls we can accept without doing anything
 SYS(sched_yield) { UNUSED; sched_yield(); return 0; }
 
-SYS(execve) { UNUSED; return program_exec((const char *)a, (char **)b, (char **)c); }
+SYS(execve) {
+    UNUSED;
+    const char *path = (const char *)a;
+    // The rules are for a filter that isn't there. Android 7 to 9 start these a hundred times, and apps wait for it.
+    // Newer ones keep one running and send it a line that begins with # to get it back, which says that it is done.
+    // They also ask for lists of counters ("-nvx -L NAME"), which are empty.
+    if (!strncmp(path, "/system/bin/iptables", 20) || !strncmp(path, "/system/bin/ip6tables", 21)) {
+        char rest[4096], line[200];
+        size_t n = 0;
+        for (ssize_t got; strstr(path, "-restore") && (got = read(0, rest, sizeof rest)) > 0;) {
+            for (ssize_t i = 0; i < got; i++) {
+                if (n < sizeof line - 1) line[n++] = rest[i];
+                if (rest[i] != '\n') continue;
+                line[n] = 0;
+                const char *list = strstr(line, "-L ");
+                if (line[0] == '#') write(1, line, n);
+                else if (list) dprintf(1, "Chain %.*s (0 references)\n    pkts      bytes target     prot opt in     out     source               destination\n", (int)strcspn(list + 3, " \n"), list + 3);
+                n = 0;
+            }
+        }
+        sys_exit_group(t, 0, 0, 0, 0, 0, 0);
+    }
+    return program_exec(path, (char **)b, (char **)c);
+}
 
 static void rusage_out(const struct rusage *m, uint64_t *o) {
     if (!o) return;
@@ -379,7 +429,6 @@ SYS(sched_get_priority_max) { UNUSED; return a == 1 || a == 2 ? 99 : 0; }
 SYS(sched_get_priority_min) { UNUSED; return a == 1 || a == 2 ? 1 : 0; }
 SYS(getcpu) { UNUSED; if (a) *(uint32_t *)a = 0; if (b) *(uint32_t *)b = 0; return 0; }
 SYS(syslog) { UNUSED; return a == 10 ? 1 << 16 : 0; }  // the kernel's log is empty
-SYS(mincore) { UNUSED; memset((void *)c, 1, (b + 4095) / 4096); return 0; }
 // "Trace me" succeeds once, and nothing follows from it: that's how programs find out if a debugger is there already.
 SYS(ptrace) {
     UNUSED;

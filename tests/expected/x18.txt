@@ -1,0 +1,4 @@
+process: 864 checks, x18 lost 0 times
+child: 864 checks, x18 lost 0 times
+its child: 864 checks, x18 lost 0 times
+result 4 (4), data 1 (1)

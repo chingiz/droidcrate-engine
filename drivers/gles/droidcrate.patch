@@ -1,0 +1,367 @@
+diff --git a/src/Common/Memory.cpp b/src/Common/Memory.cpp
+index e5b8787..823e422 100644
+--- a/src/Common/Memory.cpp
++++ b/src/Common/Memory.cpp
+@@ -53,7 +53,8 @@ void *allocateRaw(size_t bytes, size_t alignment)
+ {
+ 	ASSERT((alignment & (alignment - 1)) == 0);   // Power of 2 alignment.
+ 
+-	unsigned char *block = new unsigned char[bytes + sizeof(Allocation) + alignment];
++	// calloc knows which memory the system just gave it: that is empty already, and takes no space until it is used.
++	unsigned char *block = (unsigned char*)calloc(1, bytes + sizeof(Allocation) + alignment);
+ 	unsigned char *aligned = nullptr;
+ 
+ 	if(block)
+@@ -89,14 +90,7 @@ size_t memoryPageSize()
+ 
+ void *allocate(size_t bytes, size_t alignment)
+ {
+-	void *memory = allocateRaw(bytes, alignment);
+-
+-	if(memory)
+-	{
+-		memset(memory, 0, bytes);
+-	}
+-
+-	return memory;
++	return allocateRaw(bytes, alignment);
+ }
+ 
+ void deallocate(void *memory)
+@@ -106,7 +100,7 @@ void deallocate(void *memory)
+ 		unsigned char *aligned = (unsigned char*)memory;
+ 		Allocation *allocation = (Allocation*)(aligned - sizeof(Allocation));
+ 
+-		delete[] allocation->block;
++		free(allocation->block);
+ 	}
+ }
+ 
+diff --git a/src/OpenGL/common/Image.hpp b/src/OpenGL/common/Image.hpp
+index d0cec58..9bfb768 100644
+--- a/src/OpenGL/common/Image.hpp
++++ b/src/OpenGL/common/Image.hpp
+@@ -18,6 +18,8 @@
+ #include "libEGL/Texture.hpp"
+ #include "Renderer/Surface.hpp"
+ 
++#include <mutex>
++
+ #include <GLES3/gl3.h>
+ #include <GLES2/gl2ext.h>
+ 
+@@ -254,9 +256,9 @@ inline GLenum GLPixelFormatFromAndroid(int halFormat)
+ #ifdef GRALLOC_MODULE_API_VERSION_0_2
+ 	case HAL_PIXEL_FORMAT_YCbCr_420_888: return SW_YV12_BT601;
+ #endif
+-#if ANDROID_PLATFORM_SDK_VERSION >= 26
+ 	case HAL_PIXEL_FORMAT_RGBA_FP16: return GL_RGBA16F;
+-#endif
++	case 0x2b /* RGBA_1010102, since Android 8 */: return GL_RGB10_A2;
++	case 0x38 /* R_8, since Android 13 */: return GL_R8;
+ 	case HAL_PIXEL_FORMAT_RGB_888:   // Unsupported.
+ 	default:
+ 		ERR("Unsupported EGL image format %d", halFormat); ASSERT(false);
+@@ -276,16 +278,28 @@ public:
+ 		nativeBuffer->common.incRef(&nativeBuffer->common);
+ 
+ 		GrallocModule::getInstance()->import(nativeBuffer->handle, &nativeBufferImportedHandle);
++
++		// droidcrate: everything happens in the native buffer itself, without a copy of the whole picture.
++		void *pixels = nullptr;
++		GrallocModule::getInstance()->lock(nativeBufferImportedHandle, GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN, 0, 0, nativeBuffer->width, nativeBuffer->height, &pixels);
++		if(pixels) adopt(pixels);
+ 	}
+ 
+ private:
+ 	ANativeWindowBuffer *nativeBuffer;
+ 	buffer_handle_t nativeBufferImportedHandle;
+ 
++	// Some kinds are drawn in another format, with more bits. They are read before the first use, and written back
++	// after the last one.
++	std::mutex mutex;
++	int uses = 0;
++	bool written = false;
++
+ 	~AndroidNativeImage() override
+ 	{
+ 		sync();   // Wait for any threads that use this image to finish.
+ 
++		GrallocModule::getInstance()->unlock(nativeBufferImportedHandle);
+ 		GrallocModule::getInstance()->release(nativeBufferImportedHandle);
+ 
+ 		nativeBuffer->common.decRef(&nativeBuffer->common);
+@@ -293,69 +307,36 @@ private:
+ 
+ 	void *lockInternal(int x, int y, int z, sw::Lock lock, sw::Accessor client) override
+ 	{
+-		LOGLOCK("image=%p op=%s.swsurface lock=%d", this, __FUNCTION__, lock);
+-
+-		// Always do this for reference counting.
+-		void *data = sw::Surface::lockInternal(x, y, z, lock, client);
+-
+-		if(nativeBuffer)
++		if(converts())
+ 		{
+-			if(x != 0 || y != 0 || z != 0)
+-			{
+-				TRACE("badness: %s called with unsupported parms: image=%p x=%d y=%d z=%d", __FUNCTION__, this, x, y, z);
+-			}
+-
+-			LOGLOCK("image=%p op=%s.ani lock=%d", this, __FUNCTION__, lock);
+-
+-			// Lock the ANativeWindowBuffer and use its address.
+-			data = lockNativeBuffer(GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN);
++			std::lock_guard<std::mutex> guard(mutex);
++			if(uses == 0) pull();
++			if(lock != sw::LOCK_UNLOCKED) uses++;
++			if(lock != sw::LOCK_UNLOCKED && lock != sw::LOCK_READONLY) written = true;
+ 		}
+-
+-		return data;
++		return sw::Surface::lockInternal(x, y, z, lock, client);
+ 	}
+ 
+ 	void unlockInternal() override
+ 	{
+-		if(nativeBuffer)   // Unlock the buffer from ANativeWindowBuffer
++		if(converts())
+ 		{
+-			LOGLOCK("image=%p op=%s.ani", this, __FUNCTION__);
+-			unlockNativeBuffer();
++			std::lock_guard<std::mutex> guard(mutex);
++			if(--uses == 0 && written) { push(); written = false; }
+ 		}
+-
+-		LOGLOCK("image=%p op=%s.swsurface", this, __FUNCTION__);
+ 		sw::Surface::unlockInternal();
+ 	}
+ 
+ 	void *lock(int x, int y, int z, sw::Lock lock) override
+ 	{
+-		LOGLOCK("image=%p op=%s lock=%d", this, __FUNCTION__, lock);
+-		(void)sw::Surface::lockExternal(x, y, z, lock, sw::PUBLIC);
+-
+-		return lockNativeBuffer(GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN);
++		return sw::Surface::lockExternal(x, y, z, lock, sw::PUBLIC);
+ 	}
+ 
+ 	void unlock() override
+ 	{
+-		LOGLOCK("image=%p op=%s.ani", this, __FUNCTION__);
+-		unlockNativeBuffer();
+-
+-		LOGLOCK("image=%p op=%s.swsurface", this, __FUNCTION__);
+ 		sw::Surface::unlockExternal();
+ 	}
+ 
+-	void *lockNativeBuffer(int usage)
+-	{
+-		void *buffer = nullptr;
+-		GrallocModule::getInstance()->lock(nativeBufferImportedHandle, usage, 0, 0, nativeBuffer->width, nativeBuffer->height, &buffer);
+-
+-		return buffer;
+-	}
+-
+-	void unlockNativeBuffer()
+-	{
+-		GrallocModule::getInstance()->unlock(nativeBufferImportedHandle);
+-	}
+-
+ 	void release() override
+ 	{
+ 		Image::release();
+diff --git a/src/OpenGL/libEGL/libEGL.cpp b/src/OpenGL/libEGL/libEGL.cpp
+index 42f6c2b..85aa2ae 100644
+--- a/src/OpenGL/libEGL/libEGL.cpp
++++ b/src/OpenGL/libEGL/libEGL.cpp
+@@ -818,8 +818,6 @@ EGLBoolean EGLAPIENTRY SwapInterval(EGLDisplay dpy, EGLint interval)
+ 
+ EGLContext EGLAPIENTRY CreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_context, const EGLint *attrib_list)
+ {
+-	ASSERT(false && "Legacy SwiftShader OpenGL ES is deprecated. Use SwANGLE instead.");
+-
+ 	TRACE("(EGLDisplay dpy = %p, EGLConfig config = %p, EGLContext share_context = %p, "
+ 	      "const EGLint *attrib_list = %p)", dpy, config, share_context, attrib_list);
+ 
+diff --git a/src/OpenGL/libEGL/libEGL.hpp b/src/OpenGL/libEGL/libEGL.hpp
+index 71a627a..2e84baf 100644
+--- a/src/OpenGL/libEGL/libEGL.hpp
++++ b/src/OpenGL/libEGL/libEGL.hpp
+@@ -70,6 +70,10 @@ public:
+ 	egl::Context *(*clientGetCurrentContext)();
+ };
+ 
++#ifdef DROIDCRATE_ONE_LIBRARY
++extern "C" __attribute__((visibility("default"))) LibEGLexports *libEGL_swiftshader();
++#endif
++
+ class LibEGL
+ {
+ public:
+@@ -90,6 +94,10 @@ public:
+ private:
+ 	LibEGLexports *loadExports()
+ 	{
++		#ifdef DROIDCRATE_ONE_LIBRARY   // EGL and OpenGL ES are in the same file
++			return libEGL_swiftshader();
++		#endif
++
+ 		if(!loadLibraryAttempted && !libEGL)
+ 		{
+ 			#if defined(_WIN32)
+diff --git a/src/OpenGL/libGLESv2/libGLESv2.hpp b/src/OpenGL/libGLESv2/libGLESv2.hpp
+index bfd37d0..4b33a10 100644
+--- a/src/OpenGL/libGLESv2/libGLESv2.hpp
++++ b/src/OpenGL/libGLESv2/libGLESv2.hpp
+@@ -251,6 +251,10 @@ public:
+ 	sw::FrameBuffer *(*createFrameBuffer)(void *nativeDisplay, EGLNativeWindowType window, int width, int height);
+ };
+ 
++#ifdef DROIDCRATE_ONE_LIBRARY
++extern "C" __attribute__((visibility("default"))) LibGLESv2exports *libGLESv2_swiftshader();
++#endif
++
+ class LibGLESv2
+ {
+ public:
+@@ -276,6 +280,10 @@ public:
+ private:
+ 	LibGLESv2exports *loadExports()
+ 	{
++		#ifdef DROIDCRATE_ONE_LIBRARY   // EGL and OpenGL ES are in the same file
++			return libGLESv2_swiftshader();
++		#endif
++
+ 		if(!loadLibraryAttempted && !libGLESv2)
+ 		{
+ 			#if defined(_WIN32)
+diff --git a/src/Reactor/LLVMJIT.cpp b/src/Reactor/LLVMJIT.cpp
+index b6ee726..f102739 100644
+--- a/src/Reactor/LLVMJIT.cpp
++++ b/src/Reactor/LLVMJIT.cpp
+@@ -181,6 +181,10 @@ JITGlobals *JITGlobals::get()
+ 		{
+ 			jitTargetMachineBuilder.getFeatures().AddFeature(feature.first(), feature.second);
+ 		}
++#if defined(__ANDROID__) && defined(__aarch64__)
++		// LLVM takes the "android" of the triple above for an unknown system, and would use this register
++		jitTargetMachineBuilder.getFeatures().AddFeature("reserve-x18");
++#endif
+ 
+ #if LLVM_VERSION_MAJOR >= 11 /* TODO(b/165000222): Unconditional after LLVM 11 upgrade */
+ 		jitTargetMachineBuilder.setCPU(std::string(llvm::sys::getHostCPUName()));
+diff --git a/src/Renderer/Surface.hpp b/src/Renderer/Surface.hpp
+index d6d001c..9ad93ca 100644
+--- a/src/Renderer/Surface.hpp
++++ b/src/Renderer/Surface.hpp
+@@ -356,6 +356,13 @@ namespace sw
+ 
+ 		static void setTexturePalette(unsigned int *palette);
+ 
++	protected:
++		// For pictures whose memory is somebody else's (egl::AndroidNativeImage)
++		void adopt(void *pixels) { external.buffer = pixels; ownExternal = false; }
++		bool converts() const { return !identicalBuffers(); }
++		void pull() { external.dirty = true; }
++		void push() { update(external, internal); internal.dirty = false; }
++
+ 	private:
+ 		sw::Resource *resource;
+ 
+diff --git a/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp b/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp
+index 3efbafd..47cec56 100644
+--- a/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp
++++ b/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp
+@@ -51,8 +51,10 @@ uint32_t GetAHBFormatFromVkFormat(VkFormat format)
+ 		return AHARDWAREBUFFER_FORMAT_R8G8B8_UNORM;
+ 	case VK_FORMAT_S8_UINT:
+ 		return AHARDWAREBUFFER_FORMAT_S8_UINT;
+-	case VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM:
++	case VK_FORMAT_G8_B8R8_2PLANE_420_UNORM:
+ 		return AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420;
++	case VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM:
++		return AHARDWAREBUFFER_FORMAT_YV12;
+ 	case VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16:
+ 		return AHARDWAREBUFFER_FORMAT_YCbCr_P010;
+ 	default:
+@@ -380,6 +382,7 @@ VkFormat AHardwareBufferExternalMemory::GetVkFormatFromAHBFormat(uint32_t ahbFor
+ 	case AHARDWAREBUFFER_FORMAT_S8_UINT:
+ 		return VK_FORMAT_S8_UINT;
+ 	case AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420:
++		return VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;  // droidcrate's: Cr first, then Cb, next to each other
+ 	case AHARDWAREBUFFER_FORMAT_YV12:
+ 		return VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM;
+ 	case AHARDWAREBUFFER_FORMAT_YCbCr_P010:
+@@ -398,6 +401,11 @@ VkResult AHardwareBufferExternalMemory::GetAndroidHardwareBufferFormatProperties
+ 	pFormat->externalFormat = ahbDesc.format;
+ 	pFormat->formatFeatures = GetVkFormatFeaturesFromAHBFormat(ahbDesc.format);
+ 	pFormat->samplerYcbcrConversionComponents = { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY };
++	if(ahbDesc.format == AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420)  // Cr comes first
++	{
++		pFormat->samplerYcbcrConversionComponents.r = VK_COMPONENT_SWIZZLE_B;
++		pFormat->samplerYcbcrConversionComponents.b = VK_COMPONENT_SWIZZLE_R;
++	}
+ 	pFormat->suggestedYcbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_601;
+ 	pFormat->suggestedYcbcrRange = VK_SAMPLER_YCBCR_RANGE_ITU_NARROW;
+ 	pFormat->suggestedXChromaOffset = VK_CHROMA_LOCATION_COSITED_EVEN;
+@@ -406,6 +414,7 @@ VkResult AHardwareBufferExternalMemory::GetAndroidHardwareBufferFormatProperties
+ 	// YUV formats are not listed in the AHardwareBuffer Format Equivalence table in the Vulkan spec.
+ 	// Clients must use VkExternalFormatANDROID.
+ 	if(pFormat->format == VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM ||
++	   pFormat->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
+ 	   pFormat->format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16)
+ 	{
+ 		pFormat->format = VK_FORMAT_UNDEFINED;
+@@ -512,7 +521,7 @@ VkDeviceSize AHardwareBufferExternalMemory::externalImageMemoryOffset(VkImageAsp
+ 		case VK_IMAGE_ASPECT_PLANE_0_BIT:
+ 			return 0;
+ 		case VK_IMAGE_ASPECT_PLANE_1_BIT:
+-			return reinterpret_cast<const char *>(ahbPlanes.planes[1].data) -
++			return reinterpret_cast<const char *>(ahbPlanes.planes[ahbDesc.format == AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420 ? 2 : 1].data) -
+ 			       reinterpret_cast<const char *>(ahbPlanes.planes[0].data);
+ 		case VK_IMAGE_ASPECT_PLANE_2_BIT:
+ 			return reinterpret_cast<const char *>(ahbPlanes.planes[2].data) -
+diff --git a/src/Vulkan/VkPhysicalDevice.cpp b/src/Vulkan/VkPhysicalDevice.cpp
+index 5817d13..3ad2a67 100644
+--- a/src/Vulkan/VkPhysicalDevice.cpp
++++ b/src/Vulkan/VkPhysicalDevice.cpp
+@@ -2105,7 +2105,7 @@ VkQueueFamilyProperties PhysicalDevice::getQueueFamilyProperties() const
+ 	properties.minImageTransferGranularity.width = 1;
+ 	properties.minImageTransferGranularity.height = 1;
+ 	properties.minImageTransferGranularity.depth = 1;
+-	properties.queueCount = 1;
++	properties.queueCount = 2;  // what Android's own drawing asks for
+ 	properties.queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+ 	properties.timestampValidBits = 64;
+ 
+diff --git a/src/Vulkan/VkSemaphore.cpp b/src/Vulkan/VkSemaphore.cpp
+index bb61a3d..9192d35 100644
+--- a/src/Vulkan/VkSemaphore.cpp
++++ b/src/Vulkan/VkSemaphore.cpp
+@@ -167,6 +167,8 @@ void BinarySemaphore::wait()
+ 	}
+ 	else
+ 	{
++		// Another queue may be the one that signals it, and needs the lock for that
++		lock.unlock_no_tsa();
+ 		internal.wait();
+ 	}
+ }
+diff --git a/src/Vulkan/libVulkan.cpp b/src/Vulkan/libVulkan.cpp
+index 169f105..6c6a38f 100644
+--- a/src/Vulkan/libVulkan.cpp
++++ b/src/Vulkan/libVulkan.cpp
+@@ -4747,6 +4747,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSignalReleaseImageANDROID(VkQueue queue, u
+ 	// to get rid of it. b/132458423
+ 	vkQueueWaitIdle(queue);
+ 
++	// What was drawn in another queue. Waiting also resets them for the next time.
++	for(uint32_t n = 0; n < waitSemaphoreCount; n++)
++	{
++		vk::DynamicCast<vk::BinarySemaphore>(pWaitSemaphores[n])->wait();
++	}
++
+ 	*pNativeFenceFd = -1;
+ 
+ 	return vk::Cast(image)->prepareForExternalUseANDROID();

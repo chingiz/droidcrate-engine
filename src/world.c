@@ -107,7 +107,7 @@ char *proc_args(struct proc *p) {
 }
 void proc_args_done(char *a) { if (a) munmap(a, PAGE); }
 static void args_map(void) {
-    own_args = mmap(own_args, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | (own_args ? MAP_FIXED : 0), fd_world,
+    own_args = mmap(own_args ? own_args : (char *)place, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | (own_args ? MAP_FIXED : 0), fd_world,
                     (off_t)(PROCS_AT + (size_t)slot_of(me) * SLOT + PAGE));
     if (own_args == MAP_FAILED) die("can't map the arguments");
 }
@@ -162,6 +162,28 @@ static void cache_folder(char out[512]) {
     if (mkdir(out, 0700) < 0 && (stat(out, &s) < 0 || !S_ISDIR(s.st_mode) || s.st_uid != geteuid())) *out = 0;
 }
 
+// A property from the files of Android, before or without starting it
+static void from_build(const char *root, const char *name, char out[64]) {
+    char path[1200], line[256];
+    size_t n = strlen(name);
+    *out = 0;
+    snprintf(path, sizeof path, "%s/system/build.prop", root);
+    FILE *f = fopen(path, "re");
+    while (f && !*out && fgets(line, sizeof line, f)) if (!strncmp(line, name, n) && line[n] == '=') sscanf(line + n + 1, "%63s", out);
+    if (f) fclose(f);
+}
+int api_of(const char *root) {
+    char api[64];
+    from_build(root, "ro.build.version.sdk", api);
+    return atoi(api);
+}
+const char *android_name(const char *root) {
+    static char name[80] = "Android ";
+    from_build(root, "ro.build.version.release", name + 8);
+    if (api_of(root) == 32) strlcat(name, "L", sizeof name);  // 12L calls itself 12
+    return name;
+}
+
 void world_open(const char *run, const char *root) {
     char path[1100];
     if (run != opt.run) strlcpy(opt.run, run, sizeof opt.run);
@@ -176,7 +198,8 @@ void world_open(const char *run, const char *root) {
     fd_world = fd;
     struct stat s;
     if (fstat(fd, &s) < 0 || (s.st_size < (off_t)WORLD_SIZE && ftruncate(fd, (off_t)WORLD_SIZE) < 0)) die("can't make %s", path);
-    world = mmap(NULL, WORLD_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    // Far from the program: helper code has to fit within 128 MB of it, and macOS itself keeps 64 MB there
+    world = mmap((void *)(place ? place : 0x6000000000), WORLD_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (world == MAP_FAILED) die("can't map %s", path);
     if (!*world->root) {
         if (!root) die("no Android runs in %s", run);
@@ -190,6 +213,7 @@ void world_open(const char *run, const char *root) {
             snprintf(world->boot_id, sizeof world->boot_id, "%02x%02x%02x%02x-%02x%02x-4%01x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", r[0], r[1], r[2], r[3], r[4], r[5],
                      r[6] & 15, r[7], (r[8] & 0x3f) | 0x80, r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
             cache_folder(world->cache);
+            world->api = api_of(root);
             strlcpy(world->root, root, sizeof world->root);
         }
         world_unlock();

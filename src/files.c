@@ -30,7 +30,7 @@ struct file *file_add(int fd, int kind, uint64_t flags, void *data) {
     fcntl(fd, F_SETFD, flags & L_CLOEXEC ? FD_CLOEXEC : 0);
     pthread_mutex_lock(&lock);
     struct file *f = spare;
-    if (f) spare = f->next; else f = calloc(1, sizeof *f);
+    if (f) spare = f->next; else f = keep_new(sizeof *f);
     f->kind = kind;
     f->uses = 1;
     f->nonblock = !!(flags & L_NONBLOCK);
@@ -165,7 +165,7 @@ SYS(timerfd_create) {
     if (a > 9 || !clocks[a] || b & ~(uint64_t)(L_CLOEXEC | L_NONBLOCK)) return -22;
     int kq = kqueue();
     if (kq < 0) return err(-1);
-    struct timer *m = calloc(1, sizeof *m);
+    struct timer *m = keep_new(sizeof *m);
     m->clock = clocks[a] == 1 ? CLOCK_REALTIME : clocks[a] == 2 ? CLOCK_UPTIME_RAW : CLOCK_MONOTONIC_RAW;
     pthread_mutex_init(&m->lock, NULL);
     return file_add(kq, FILE_TIMER, b, m) ? kq : -24;
@@ -248,7 +248,7 @@ SYS(epoll_create1) {
     if (a & ~(uint64_t)L_CLOEXEC) return -22;
     int kq = kqueue();
     if (kq < 0) return err(-1);
-    struct epoll *p = calloc(1, sizeof *p);
+    struct epoll *p = keep_new(sizeof *p);
     pthread_mutex_init(&p->lock, NULL);
     if (!file_add(kq, FILE_EPOLL, a, p)) return -24;
     pthread_mutex_lock(&lock);
@@ -291,7 +291,7 @@ SYS(epoll_ctl) {
     pthread_mutex_lock(&p->lock);
     if (fd >= p->n && b == 1) {
         int n = (fd | 63) + 1;
-        p->w = realloc(p->w, (size_t)n * sizeof *p->w);
+        p->w = keep_more(p->w, (size_t)n * sizeof *p->w);
         memset(p->w + p->n, 0, (size_t)(n - p->n) * sizeof *p->w);
         p->n = n;
     }
@@ -370,7 +370,7 @@ long file_read(struct thread *t, int fd, struct file *f, void *buf, uint64_t len
     case FILE_PACKET: case FILE_NETLINK: return packet_read(t, fd, buf, len);
     case FILE_SIGNAL: return len < 128 ? -22 : err(read(fd, buf, len / 128 * 128));
     case FILE_FOLDER: return -21;
-    case FILE_CONTROL: return 0;
+    case FILE_CONTROL: return control_read(f, buf, len);
     case FILE_FUSE:
         for (;;) {
             struct pollfd p = {fd, POLLIN, 0};
@@ -402,7 +402,7 @@ SYS(inotify_init1) {
     UNUSED;
     int fd = kqueue();
     if (fd < 0) return err(-1);
-    return file_add(fd, FILE_WATCH, a, calloc(1, 4)) ? fd : -24;
+    return file_add(fd, FILE_WATCH, a, keep_new(4)) ? fd : -24;
 }
 SYS(inotify_add_watch) {
     UNUSED;
@@ -442,11 +442,11 @@ void file_close(int fd) {
     }
     pthread_mutex_unlock(&lock);
     if (!last) return;
-    if (old.kind == FILE_EPOLL) free(((struct epoll *)old.data)->w);
+    if (old.kind == FILE_EPOLL) keep_free(((struct epoll *)old.data)->w);
     if (old.kind == FILE_BINDER) binder_close(old.data);
     else if (old.kind == FILE_FOLDER) folder_close(old.data);
     else if (old.kind == FILE_NETLINK) netlink_close(old.data);
-    else if (old.kind != FILE_EVENT && old.kind != FILE_PACKET && old.kind != FILE_SIGNAL) free(old.data);
+    else if (old.kind != FILE_EVENT && old.kind != FILE_PACKET && old.kind != FILE_SIGNAL) keep_free(old.data);
 }
 
 void files_after_fork(void) {

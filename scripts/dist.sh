@@ -10,14 +10,15 @@ name="droidcrate-engine-$version" out=build/dist
 top="$out/$name"
 make >/dev/null
 rm -rf build/dist
-mkdir -p "$top/bin" "$top/scripts" "$top/art" "$top/camera" "$top/phone" "$top/google"
+mkdir -p "$top/bin" "$top/scripts" "$top/art" "$top/camera" "$top/phone" "$top/google" "$top/drivers" "$top/versions" "$top/tools"
 
-cp build/droidcrate-engine "$top/bin/"
-strip -S -x "$top/bin/droidcrate-engine" 2>/dev/null
 stamp=(--timestamp); [[ "$identity" != - ]] || stamp=(--timestamp=none)
-codesign --force --sign "$identity" --identifier droidcrate-engine --options runtime "${stamp[@]}" \
-  --entitlements dist/entitlements.plist "$top/bin/droidcrate-engine"
-codesign --verify --strict "$top/bin/droidcrate-engine"
+for f in droidcrate-engine droidcrate-engine-old; do
+  cp "build/$f" "$top/bin/"
+  strip -S -x "$top/bin/$f" 2>/dev/null
+  codesign --force --sign "$identity" --identifier "$f" --options runtime "${stamp[@]}" --entitlements dist/entitlements.plist "$top/bin/$f"
+  codesign --verify --strict "$top/bin/$f"
+done
 cp -R build/droidcrate.app "$top/bin/"
 codesign --force --sign "$identity" --options runtime "${stamp[@]}" --entitlements mac-camera/entitlements.plist "$top/bin/droidcrate.app"
 codesign --verify --strict "$top/bin/droidcrate.app"
@@ -28,12 +29,16 @@ if [[ -n "$profile" ]]; then
 fi
 
 cp LICENSE THIRD-PARTY.md VERSION dist/README.md "$top/"
-cp scripts/setup.sh scripts/get-android.sh scripts/unpack-apex.py scripts/install-parts.sh scripts/precompile.py scripts/google.sh "$top/scripts/"
+cp scripts/{setup,license,get-android,install-parts,google}.sh scripts/{unpack,precompile,compile-old,get-dex,move-device}.py "$top/scripts/"
 cp -R art/prebuilt "$top/art/"
-cp -R openjdk-source "$top/"    # the source of the two libraries under the GPL has to go out with them
-cp camera/LICENSE camera/NOTICE camera/droidcrate-camera camera/droidcrate-gralloc.so camera/*.rc camera/*.xml "$top/camera/"
+mkdir "$top/art/24"; cp -R art/24/prebuilt "$top/art/24/"
+cp -R openjdk-source "$top/"    # the source of the libraries under the GPL has to go out with them
+cp camera/LICENSE camera/NOTICE camera/droidcrate-camera camera/*.xml "$top/camera/"
 cp phone/droidcrate* "$top/phone/"
-cp google/droidcrate-google.jar google/*.xml "$top/google/"
+cp google/*.xml "$top/google/"
+cp drivers/NOTICE drivers/droidcrate-display drivers/*.so "$top/drivers/"
+cp tools/droidcrate* "$top/tools/"
+cp -R versions/* "$top/versions/"
 
 if grep -rlE "/Users/[a-z]" "$top" | grep .; then echo "the files above name a folder of this Mac" >&2; exit 1; fi
 tar --format ustar --no-xattrs --uid 0 --gid 0 -czf "$out/$name-arm64.tar.gz" -C "$out" "$name"

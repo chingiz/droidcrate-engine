@@ -5,12 +5,15 @@
 // Android believes about each quarter, and the real page gets their combined permissions.
 #include <stdatomic.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <libkern/OSCacheControl.h>
+#include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
 #include "world.h"
@@ -46,7 +49,7 @@ static struct spare { uint64_t from, used, room, start, end; } spares[4096];  //
 static int spares_n;
 static uint64_t reserve(uint64_t len) {
     uint64_t align = len >= 2 << 20 ? 2 << 20 : 65536, room = PAGE_UP(len < 128 << 20 ? len / 32 : 4 << 20) + 65536;
-    char *m = mmap(NULL, room + len + align, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    char *m = mmap((void *)place, room + len + align, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED) return 0;
     uint64_t start = ((uint64_t)m + room + align - 1) & ~(align - 1), from = start - room, end = (uint64_t)m + room + len + align;
     if (from > (uint64_t)m) munmap(m, from - (uint64_t)m);
@@ -92,6 +95,26 @@ static bool spares_unmap(uint64_t from, uint64_t to) {
     }
     return false;
 }
+// Where all memory is close together (`place`), there may be no gap within reach. So some is kept for that: 1 MB in every 64.
+#define ISLANDS 64
+static struct { uint64_t at; _Atomic uint32_t used; } islands[ISLANDS];
+void mem_begin(void) {
+    for (int i = 0; place && i < ISLANDS; i++) {
+        void *m = mmap((void *)(place + ((uint64_t)i * 64 + 40) * (1 << 20)), 1 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+        if (m != MAP_FAILED) islands[i].at = (uint64_t)m;
+    }
+}
+static void *island_near(uint64_t low, uint64_t high, size_t len) {
+    for (int i = 0; i < ISLANDS; i++) {
+        uint32_t used = islands[i].used;
+        while (islands[i].at + used >= low && islands[i].at + used <= high && used + len <= 1 << 20) {
+            if (!atomic_compare_exchange_weak(&islands[i].used, &used, used + (uint32_t)len)) continue;
+            void *m = (void *)(islands[i].at + used);
+            return mprotect(m, len, PROT_READ | PROT_WRITE) ? NULL : m;
+        }
+    }
+    return NULL;
+}
 // Memory that branches in the code at [start, end) can reach (they span 128 MB)
 void *map_near(uint64_t start, uint64_t end, size_t len) {
     // The first gap above the code that is large enough, or else the closest one below. Another thread may be faster.
@@ -110,6 +133,8 @@ void *map_near(uint64_t start, uint64_t end, size_t len) {
         mach_vm_address_t got = best;
         if (!mach_vm_allocate(mach_task_self(), &got, len, VM_FLAGS_FIXED)) return (void *)got;
     }
+    void *kept = place ? island_near(low, high, PAGE_UP(len)) : NULL;
+    if (kept) return kept;
     note("no room for %zu bytes of helper code near %#llx-%#llx", len, start, end);
     return NULL;
 }
@@ -172,7 +197,7 @@ bool mixed_fault(struct thread *t, ucontext_t *u) {
     if (kind == 0x20) return run_page(page);
     if (kind != 0x24 || mixes[i].view || !(esr & 64)) return false;
     if (page == PAGE_DOWN(pc) && t) {
-        uint32_t *step = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        uint32_t *step = mmap((void *)place, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
         if (step == MAP_FAILED) return false;
         step[0] = *(uint32_t *)pc;
         step[1] = 0xd4200000;  // brk
@@ -195,13 +220,14 @@ static pthread_mutex_t parts_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void mem_lock(void) { pthread_mutex_lock(&parts_lock); patch_lock(); }
 void mem_unlock(void) { patch_unlock(); pthread_mutex_unlock(&parts_lock); }
+void mem_after_fork(void) { patch_after_fork(); pthread_mutex_init(&parts_lock, NULL); }
 
 static struct part **slot(uint64_t page) {
     struct part **p = &parts[page / PAGE % BUCKETS];
     while (*p && (*p)->page != page) p = &(*p)->next;
     return p;
 }
-static void drop(struct part **p) { struct part *dead = *p; *p = dead->next; free(dead); part_count--; }
+static void drop(struct part **p) { struct part *dead = *p; *p = dead->next; keep_free(dead); part_count--; }
 
 static struct part *part_get(uint64_t page) {
     struct part **p = slot(page);
@@ -209,7 +235,7 @@ static struct part *part_get(uint64_t page) {
     struct vm_region_submap_info_64 i;
     uint64_t start, end;
     uint8_t now = region_at(page, &i, &start, &end) && start <= page ? (uint8_t)i.protection : GONE;
-    struct part *n = calloc(1, sizeof *n);
+    struct part *n = keep_new(sizeof *n);
     n->page = page;
     memset(n->prot, now, 4);
     part_count++;
@@ -315,6 +341,7 @@ static long map_shared_code(uint64_t want, uint64_t len, int prot, int flags, in
 // Whole Mac pages. Code is copied and rewritten, so it never shares memory with its file.
 static long map_pages(uint64_t at, uint64_t len, int prot, int flags, int fd, uint64_t off, uint64_t bytes) {
     if (flags & MAP_FIXED) { patch_forget(at, len, true); if (mix_count) mixed_remove(at, at + len); }
+    else if (at < place) at = place;
     struct file *f = fd < 0 ? NULL : file_at((uint64_t)fd);
     if (f) return f->kind == FILE_BINDER ? binder_map(thread_self(), f, at, bytes, prot, flags & MAP_FIXED) : -19;
     if (!(prot & PROT_EXEC)) return err((long)mmap((void *)at, len, prot, flags, fd, (off_t)off));
@@ -398,11 +425,12 @@ SYS(mmap) {
     if (d & L_NORESERVE) flags |= MAP_NORESERVE;
     if (d & L_ANON) { flags |= MAP_ANON; fd = -1; off = 0; }
     if (fd >= 0 && flags & MAP_SHARED && prot & PROT_WRITE && seals_of(fd) & 24) return -1;
+    if (fd >= 0 && flags & MAP_PRIVATE && world->api < 31 && ashmem_empty(fd)) { flags |= MAP_ANON; fd = -1; off = 0; }  // up to Android 11, ART's heap
     pthread_mutex_lock(&parts_lock);
     long r;
     if (d & L_FIXED) {
         if (a % 4096) r = -22;
-        else if (a < 1ull << 32) r = -12;  // macOS keeps the first 4 GB out of reach
+        else if (a < 1ull << 32 || a < place) r = -12;  // macOS keeps the first 4 GB out of reach
         else r = map_fixed(a, a + len, prot, flags | MAP_FIXED, fd, off);
     } else if (!a && d & L_ANON && !(d & L_NORESERVE) && !prot && flags & MAP_PRIVATE) {
         r = (long)reserve(PAGE_UP(len));
@@ -504,6 +532,49 @@ SYS(mprotect) {
     return r;
 }
 
+// The file that a mapping shows, to map more of it
+static int file_behind(uint64_t at, bool write) {
+    struct proc_regionwithpathinfo r;
+    if (proc_pidinfo(getpid(), PROC_PIDREGIONPATHINFO, at, &r, sizeof r) <= 0 || r.prp_prinfo.pri_address > at) return -1;
+    const struct vinfo_stat *want = &r.prp_vip.vip_vi.vi_stat;
+    struct stat s;
+    if (!want->vst_ino) return -1;
+    int fd = open(r.prp_vip.vip_path, (write ? O_RDWR : O_RDONLY) | O_CLOEXEC | O_NONBLOCK);
+    if (fd >= 0) {
+        if (!fstat(fd, &s) && s.st_ino == want->vst_ino && s.st_dev == (dev_t)want->vst_dev) return fd;
+        close(fd);
+    }
+    for (int i = 0, n = getdtablesize(); i < n; i++)  // it was deleted or renamed: the program may still have it open
+        if (!fstat(i, &s) && s.st_ino == want->vst_ino && s.st_dev == (dev_t)want->vst_dev) return fcntl(i, F_DUPFD_CLOEXEC, 0);
+    return -1;
+}
+
+// More of a shared file. The new part has to show the file, too; databases like SQLite count on that.
+static long grow_file(uint64_t a, uint64_t old_len, uint64_t new_len, uint64_t want, const struct vm_region_submap_info_64 *i, uint64_t start) {
+    uint64_t end = a + old_len, page = PAGE_DOWN(end - 1);
+    int prot = i->protection;
+    pthread_mutex_lock(&parts_lock);
+    struct part *p = part_count ? *slot(page) : NULL;
+    if (p) {
+        prot = p->prot[(end - 1) % PAGE / 4096];
+        bool room = !want && a + new_len <= page + PAGE;  // the Mac's page shows the rest already
+        for (uint64_t q = end; room && q < a + new_len; q += 4096) room = p->prot[q % PAGE / 4096] == GONE;
+        if (room) {
+            part_mark(p, end, a + new_len, (uint8_t)prot);
+            long r = part_apply(p);
+            pthread_mutex_unlock(&parts_lock);
+            return r ? r : (long)a;
+        }
+    }
+    pthread_mutex_unlock(&parts_lock);
+    int fd = file_behind(a, i->max_protection & VM_PROT_WRITE);
+    if (fd < 0) return 0;
+    long to = sys_mmap(NULL, want, new_len, (uint64_t)prot, L_SHARED | (want ? L_FIXED : 0), (uint64_t)fd, i->offset + a - start);
+    close(fd);
+    if (to > 0) sys_munmap(NULL, a, old_len, 0, 0, 0, 0);
+    return to;
+}
+
 SYS(mremap) {
     UNUSED;
     uint64_t old_len = UP4(b), new_len = UP4(c);
@@ -514,6 +585,10 @@ SYS(mremap) {
     struct vm_region_submap_info_64 i;
     uint64_t start, end, move = old_len < new_len ? old_len : new_len;
     if (!region_at(a, &i, &start, &end) || start > a) return -14;
+    if (new_len > old_len && i.external_pager && i.inheritance == VM_INHERIT_SHARE) {
+        long r = grow_file(a, old_len, new_len, fixed ? e : 0, &i, start);
+        if (r) return r;
+    }
     long to = sys_mmap(NULL, fixed ? e : 0, new_len, 3, 2 | L_ANON | (fixed ? L_FIXED : 0), ~0ull, 0);
     if (to < 0) return to;
     mach_vm_address_t at = (uint64_t)to;
@@ -545,6 +620,27 @@ SYS(madvise) {
             if (i.protection & VM_PROT_WRITE) { memset((void *)from, 0, (first < to ? first : to) - from); memset((void *)last, 0, to - last); }
         }
         at = to;
+    }
+    return 0;
+}
+
+// Which pages are in memory: a byte for each of Android's 4 KB pages
+SYS(mincore) {
+    UNUSED;
+    if (a % 4096) return -22;
+    uint8_t *out = (uint8_t *)c;
+    for (uint64_t at = a, end = a + UP4(b); at < end;) {
+        struct vm_region_submap_info_64 i;
+        uint64_t start, stop;
+        if (!region_at(at, &i, &start, &stop) || start > at) return -12;
+        if (stop > end) stop = end;
+        while (at < stop) {
+            char now[256];
+            uint64_t page = PAGE_DOWN(at), n = (PAGE_UP(stop) - page) / PAGE;
+            if (n > sizeof now) n = sizeof now;
+            if (mincore((void *)page, n * PAGE, now) < 0) memset(now, 1, n);
+            for (; at < stop && at < page + n * PAGE; at += 4096) *out++ = now[(at - page) / PAGE] & 1;
+        }
     }
     return 0;
 }

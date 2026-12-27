@@ -15,7 +15,7 @@ DEFS = $(LIBARTDEF) -DNDEBUG -DART_TARGET -DART_TARGET_ANDROID -DART_ENABLE_CODE
   -DART_STACK_OVERFLOW_GAP_arm=8192 -DART_STACK_OVERFLOW_GAP_arm64=8192 -DART_STACK_OVERFLOW_GAP_riscv64=8192 \
   -DART_STACK_OVERFLOW_GAP_x86=8192 -DART_STACK_OVERFLOW_GAP_x86_64=8192 -DART_FRAME_SIZE_LIMIT=1744 \
   -DART_BASE_ADDRESS=0x70000000 '-DART_BASE_ADDRESS_MIN_DELTA=(-0x1000000)' -DART_BASE_ADDRESS_MAX_DELTA=0x1000000 \
-  -DVIXL_INCLUDE_TARGET_AARCH64 -DVIXL_CODE_BUFFER_MALLOC -DINCFS_SUPPORT_DISABLED=1 -DZLIB_CONST $(EXTRA)
+  -DVIXL_INCLUDE_TARGET_AARCH64 -DVIXL_CODE_BUFFER_MALLOC -DINCFS_SUPPORT_DISABLED=1 -DZLIB_CONST -DFMT_CONSTEVAL= $(EXTRA)
 INC := -nostdinc++ -I$(OUT)/cxx -isystem $(SYS)/usr/include/c++/v1 -Istubs -Istubs/x/y \
   $(addprefix -I$(A)/,runtime compiler compiler/export compiler/jit libartbase libdexfile libdexfile/external/include libprofile \
     libelffile cmdline sigchainlib disassembler dex2oat dex2oat/include libartpalette/include libnativebridge/include \
@@ -33,8 +33,8 @@ OPT    := -O2 -g1 -fPIC -ffunction-sections -fdata-sections -fstrict-aliasing -f
 TI   := $(patsubst ../%.cc,$(OUT)/%.o,$(wildcard ../openjdkjvmti/*.cc))
 CFG  := $(OUT)/cxx/__config_site $(OUT)/cxx/__configuration/availability.h
 LINK  = $(CXX) -shared -fuse-ld=lld -nostdlib++ -Wl,-soname,$(@F) -Wl,--no-undefined -Wl,--gc-sections -Wl,-z,max-page-size=16384 \
-  -Wl,--build-id=sha1 -Wl,--exclude-libs,ALL -L$(ENGINE)/art/prebuilt -L$(ENGINE)/rootfs/apex/com.android.art/lib64 \
-  -L$(ENGINE)/rootfs/system/lib64 -L$(ENGINE)/rootfs/apex/com.android.runtime/lib64/bionic -o $@ $^
+  -Wl,--build-id=sha1 -Wl,--exclude-libs,ALL -L$(ENGINE)/art/prebuilt -L$(ENGINE)/rootfs-35/apex/com.android.art/lib64 \
+  -L$(ENGINE)/rootfs-35/system/lib64 -L$(ENGINE)/rootfs-35/apex/com.android.runtime/lib64/bionic -o $@ $^
 
 all: $(OUT)/libopenjdkjvm.so $(OUT)/libopenjdkjvmti.so
 	$(LLVM)/bin/llvm-strip --strip-unneeded $^

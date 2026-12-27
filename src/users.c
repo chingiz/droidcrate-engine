@@ -62,19 +62,21 @@ SYS(capget) {
     UNUSED;
     struct cap_header *h = (void *)a;
     struct cap_data *o = (void *)b;
-    if (h->version != 0x20080522) { h->version = 0x20080522; return o ? -22 : 0; }
+    int n = h->version == 0x19980330 ? 1 : 2;  // the first kind only has 32 of them
+    if (n == 2 && h->version != 0x20080522 && h->version != 0x20071026) { h->version = 0x20080522; return o ? -22 : 0; }
     struct proc *p = h->pid ? proc_find(pid_out(h->pid)) : me;
     if (!p) return -3;
     if (!o) return 0;
-    for (int i = 0; i < 2; i++) o[i] = (struct cap_data){(uint32_t)(p->caps >> 32 * i), (uint32_t)(p->caps >> 32 * i), 0};
+    for (int i = 0; i < n; i++) o[i] = (struct cap_data){(uint32_t)(p->caps >> 32 * i), (uint32_t)(p->caps >> 32 * i), 0};
     return 0;
 }
 SYS(capset) {
     UNUSED;
     struct cap_header *h = (void *)a;
     struct cap_data *n = (void *)b;
-    if (h->version != 0x20080522) return -22;
-    me->caps = (n[0].permitted | (uint64_t)n[1].permitted << 32) & ~0ull >> 23;
+    bool first = h->version == 0x19980330;
+    if (!first && h->version != 0x20080522 && h->version != 0x20071026) return -22;
+    me->caps = (n[0].permitted | (first ? me->caps >> 32 : n[1].permitted) << 32) & ~0ull >> 23;
     return 0;
 }
 bool in_group(uint32_t gid) {

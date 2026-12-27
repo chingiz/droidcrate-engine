@@ -172,21 +172,29 @@ static void end_with(int mac) {
     _exit(128 + mac);
 }
 
-// Which file is this address in, and where does that start? Code is a copy that macOS has no name for, hence the detour.
-static uint64_t file_of(uint64_t pc, char *guest) {
-    uint64_t base = 0;
-    natural_t depth = 9;
+// Which file is this address in, and where in the file? Code is a copy, in part (patch.c) or as a whole, hence the detours.
+static uint64_t place_of(uint64_t pc, char *guest) {
+    mach_vm_address_t at = pc, base = 0;
     mach_vm_size_t len;
-    for (mach_vm_address_t at = 0; at <= pc; at += len) {
-        struct vm_region_submap_info_64 r;
-        mach_msg_type_number_t n = VM_REGION_SUBMAP_INFO_COUNT_64;
+    natural_t depth = 9;
+    struct vm_region_submap_info_64 r;
+    mach_msg_type_number_t n = VM_REGION_SUBMAP_INFO_COUNT_64;
+    char host[MAXPATHLEN] = "";
+    struct code k;
+    strcpy(guest, "?");
+    if (!mach_vm_region_recurse(mach_task_self(), &at, &len, &depth, (vm_region_recurse_info_t)&r, &n) && at <= pc && r.external_pager
+        && proc_regionfilename(getpid(), at, host, sizeof host) > 0) {
+        if (cache_source(host, &k) && r.offset < PAGE + k.len) { path_guest(k.path, guest); return r.offset - PAGE + k.off + pc - at; }
+        if (!strstr(host, "/dce.")) { path_guest(host, guest); return r.offset + pc - at; }
+    }
+    depth = 9;
+    for (at = 0; at <= pc; at += len) {
+        n = VM_REGION_SUBMAP_INFO_COUNT_64;
         if (mach_vm_region_recurse(mach_task_self(), &at, &len, &depth, (vm_region_recurse_info_t)&r, &n) || at > pc) break;
         if (r.external_pager && !r.offset) base = at;
     }
-    char host[MAXPATHLEN] = "";
-    strcpy(guest, "?");
     if (base && proc_regionfilename(getpid(), base, host, sizeof host) > 0) path_guest(host, guest);
-    return base;
+    return pc - base;
 }
 
 // Where a program was when it gave up: the callers, as file and offset. Android's own crash reports need ptrace.
@@ -194,8 +202,8 @@ static void backtrace(struct thread *t, int sig, uint64_t pc, uint64_t lr, uint6
     note("%s (%d) ends with signal %d, address %#llx, at %#llx from %#llx", opt.exe, t->tid, sig, addr, pc, lr);
     for (int i = 0; i < 40 && pc; i++) {
         char file[1024];
-        uint64_t base = file_of(pc, file);
-        note("  #%02d %s+%#llx", i, file, pc - base);
+        uint64_t in = place_of(pc, file);
+        note("  #%02d %s+%#llx", i, file, in);
         uint64_t two[2];
         mach_vm_size_t got;
         if (i == 0 && lr) { pc = lr - 4; continue; }
@@ -259,7 +267,7 @@ static void on_signal(int mac, siginfo_t *si, void *uc) {
         if (known != actions[sig].handler) {
             char file[1024];
             known = actions[sig].handler;
-            file_of(known, file);
+            place_of(known, file);
             if (strstr(file, "/linker64")) {
                 backtrace(t, sig, at->__pc, at->__lr, at->__fp, addr);
                 for (int i = 0; i < 28; i += 4) note("  x%-2d %#18llx %#18llx %#18llx %#18llx", i, at->__x[i], at->__x[i + 1], at->__x[i + 2], at->__x[i + 3]);
@@ -417,13 +425,23 @@ void signals_after_fork(void) {
     pthread_sigmask(SIG_SETMASK, &s, NULL);
 }
 
+// A cloned child is a new program for macOS, which has forgotten the handlers.
+void signals_after_clone(void) {
+    for (int sig = 1; sig < 32; sig++) {
+        if (!to_mac[sig]) continue;
+        bool waited = signal_files & BIT(sig) || kept & BIT(sig);
+        if (is_fault(to_mac[sig]) || waited || actions[sig].handler) install(to_mac[sig], waited && actions[sig].handler <= 1 ? 2 : actions[sig].handler, actions[sig].flags);
+    }
+    install(KICK, 2, 0);
+}
+
 // Ignored signals stay ignored in the next program.
 void signals_before_exec(void) {
     for (int sig = 1; sig < 32; sig++) if (actions[sig].handler == 1 && to_mac[sig]) signal(to_mac[sig], SIG_IGN);
 }
 
 void signals_init(void) {
-    uint32_t *code = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    uint32_t *code = mmap((void *)place, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (code == MAP_FAILED) die("no memory for signal returns");
     code[0] = 0xd2801168;  // mov x8, #139
     code[1] = 0xd4000001;  // svc #0

@@ -111,7 +111,7 @@ art_cc_library {
     defaults: ["libopenjdkjvmti_defaults"],
     shared_libs: [
         "libart",
-        "libdexfile#impl",
+        "libdexfile",
         "libartbase",
     ],
     apex_available: [
@@ -129,7 +129,7 @@ art_cc_library {
     ],
     shared_libs: [
         "libartd",
-        "libdexfiled#impl",
+        "libdexfiled",
         "libartbased",
     ],
     apex_available: [

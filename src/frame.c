@@ -3,6 +3,7 @@
 #include <math.h>
 #include "engine.h"
 #include "mac.h"
+#include "world.h"
 
 struct phone phone;
 
@@ -188,7 +189,7 @@ static id label(id into, const char *s, double size, double weight, const char *
     GIVE(into, "addSubview:", l);
     return l;
 }
-void frame_say(const char *s) { GIVE(second, "setStringValue:", text(s ? s : "Android 15")); }
+void frame_say(const char *s) { GIVE(second, "setStringValue:", text(s ? s : android_name(world->root))); }
 
 static void bar_make(id view, const char *title) {
     const struct method methods[] = {{"mouseDown:", bar_down, "v@:@"}, {"mouseEntered:", bar_entered, "v@:@"}, {"mouseExited:", bar_left, "v@:@"},

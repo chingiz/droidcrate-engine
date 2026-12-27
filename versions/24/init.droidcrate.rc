@@ -1,0 +1,37 @@
+# Android 7 on droidcrate-engine: what init.ranchu.rc is for the emulator. The engine says androidboot.hardware=droidcrate,
+# so Android's own init.rc reads this file.
+
+on init
+    setprop service.adb.tcp.port ${ro.boot.droidcrate_port}
+    setprop ro.sf.lcd_density ${ro.boot.droidcrate_dpi}
+    # What drivers/libGLES_swiftshader.so can do: OpenGL ES 3.0
+    setprop ro.opengles.version 196608
+    # Back, home and recent apps on the screen
+    setprop qemu.hw.mainkeys 0
+    # The moving logo needs OpenGL ES 1, which we don't have; and starting takes only a second
+    setprop debug.sf.nobootanimation 1
+
+on fs
+    # Mounts nothing, but init reads /system/etc/init after it
+    mount_all /fstab.droidcrate
+
+on post-fs
+    # healthd sleeps for a second if it comes first, and by then Android already wants to talk to it
+    start servicemanager
+    # Android tries again only after 5 seconds if this isn't ready
+    start netd
+
+on post-fs-data
+    mkdir /data/misc/ethernet 0775 system system
+    copy /dev/droidcrate/ipconfig.txt /data/misc/ethernet/ipconfig.txt
+    chown system system /data/misc/ethernet/ipconfig.txt
+
+service droidcrate-proxy /system/bin/droidcrate-proxy
+    class late_start
+    oneshot
+    seclabel u:r:su:s0
+
+on boot
+    setprop persist.sys.usb.config adb
+    setprop sys.usb.config adb
+    start adbd

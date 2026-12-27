@@ -1,8 +1,0 @@
-| All HIDL binderized services (registered with hwservicemanager)
-Interface Server Thread Use
-android.hidl.base@1.0::IBase/default PID N/A
-android.hidl.manager@1.0::IServiceManager/default PID N/A
-android.hidl.manager@1.1::IServiceManager/default PID N/A
-android.hidl.manager@1.2::IServiceManager/default PID N/A
-android.hidl.token@1.0::ITokenManager/default PID N/A
-

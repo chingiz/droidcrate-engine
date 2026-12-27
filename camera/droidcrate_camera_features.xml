@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- droidcrate's camera HAL has a back and a front camera. redroid only declares
+<!-- droidcrate's camera HAL has a back and a front camera. Google's image declares none of
      android.hardware.camera; apps also check these before opening one. -->
 <permissions>
     <feature name="android.hardware.camera" />

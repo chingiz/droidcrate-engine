@@ -29,19 +29,10 @@ index 70a7035..fff8db8 100644
  
  }  // namespace art
 diff --git a/art/libartbase/base/globals.h b/art/libartbase/base/globals.h
-index 7348444..16a52ad 100644
+index cab7fab..69d982c 100644
 --- a/art/libartbase/base/globals.h
 +++ b/art/libartbase/base/globals.h
-@@ -55,7 +55,7 @@ static constexpr size_t kMaxPageSize = kMinPageSize;
- // this is the value to be used in images files for aligning contents to page size.
- // However, it's temporarily set to 4096 now, to prevent dex2oat from creating sparse files.
- // TODO(b/378794327): Fix this.
--static constexpr size_t kElfSegmentAlignment = kMinPageSize;
-+static constexpr size_t kElfSegmentAlignment = 16384;  // droidcrate-engine: a page on macOS
- 
- // Clion, clang analyzer, etc can falsely believe that "if (kIsDebugBuild)" always
- // returns the same value. By wrapping into a call to another constexpr function, we force it
-@@ -136,7 +136,7 @@ static constexpr bool kHostStaticBuildEnabled = false;
+@@ -134,7 +134,7 @@ static constexpr bool kHostStaticBuildEnabled = false;
  inline ALWAYS_INLINE size_t GetPageSizeSlow() {
    static_assert(kPageSizeAgnostic, "The dynamic version is only for page size agnostic build");
  #ifdef __linux__
@@ -97,7 +88,7 @@ index 0000000..5009b9a
 +
 +#endif  // ART_LIBARTBASE_BASE_HEAP_BASE_H_
 diff --git a/art/libartbase/base/utils.h b/art/libartbase/base/utils.h
-index 4b86651..e1d757d 100644
+index b5e03dc..e181d7f 100644
 --- a/art/libartbase/base/utils.h
 +++ b/art/libartbase/base/utils.h
 @@ -28,6 +28,7 @@
@@ -146,6 +137,41 @@ index c0f874f..e1ed7df 100644
  }
 +
 +}  // extern "C"
+diff --git a/art/runtime/art_method-inl.h b/art/runtime/art_method-inl.h
+index d87040a..ef0fb99 100644
+--- a/art/runtime/art_method-inl.h
++++ b/art/runtime/art_method-inl.h
+@@ -148,18 +148,14 @@ constexpr size_t NumberOfVRegs() {
+   return sum;
+ }
+ 
+-template <char... ArgType>
+-inline ALWAYS_INLINE void FillVRegs([[maybe_unused]] uint32_t* vregs,
+-                                    [[maybe_unused]] typename ShortyTraits<ArgType>::Type... args)
+-    REQUIRES_SHARED(Locks::mutator_lock_) {}
+-
+ template <char FirstArgType, char... ArgType>
+ inline ALWAYS_INLINE void FillVRegs(uint32_t* vregs,
+                                     typename ShortyTraits<FirstArgType>::Type first_arg,
+                                     typename ShortyTraits<ArgType>::Type... args)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   ShortyTraits<FirstArgType>::Set(vregs, first_arg);
+-  FillVRegs<ArgType...>(vregs + ShortyTraits<FirstArgType>::kVRegCount, args...);
++  if constexpr (sizeof...(args) > 0)
++    FillVRegs<ArgType...>(vregs + ShortyTraits<FirstArgType>::kVRegCount, args...);
+ }
+ 
+ template <char... ArgType>
+@@ -167,7 +163,8 @@ inline ALWAYS_INLINE auto MaterializeVRegs(typename ShortyTraits<ArgType>::Type.
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   constexpr size_t kNumVRegs = NumberOfVRegs<ArgType...>();
+   std::array<uint32_t, kNumVRegs> vregs;
+-  FillVRegs<ArgType...>(vregs.data(), args...);
++  if constexpr (sizeof...(args) > 0)
++    FillVRegs<ArgType...>(vregs.data(), args...);
+   return vregs;
+ }
+ 
 diff --git a/art/runtime/class_table-inl.h b/art/runtime/class_table-inl.h
 index 2ea49db..3c1fba1 100644
 --- a/art/runtime/class_table-inl.h
@@ -166,10 +192,10 @@ index 2ea49db..3c1fba1 100644
  
  inline ClassTable::TableSlot::TableSlot(ObjPtr<mirror::Class> klass, uint32_t descriptor_hash)
 diff --git a/art/runtime/gc/heap.h b/art/runtime/gc/heap.h
-index 20a74a4..b72d405 100644
+index c51fcc5..f84b7f0 100644
 --- a/art/runtime/gc/heap.h
 +++ b/art/runtime/gc/heap.h
-@@ -738,7 +738,7 @@ class Heap {
+@@ -737,7 +737,7 @@ class Heap {
  
    // Check if a pointer points to a boot image.
    bool IsBootImageAddress(const void* p) const {
@@ -214,10 +240,10 @@ index b717b1f..79dd7f7 100644
  
    static LockWord FromHashCode(uint32_t hash_code, uint32_t gc_state) {
 diff --git a/art/runtime/runtime.h b/art/runtime/runtime.h
-index 97eac64..8d1677a 100644
+index 89020ef..061ee10 100644
 --- a/art/runtime/runtime.h
 +++ b/art/runtime/runtime.h
-@@ -860,7 +860,7 @@ class Runtime {
+@@ -857,7 +857,7 @@ class Runtime {
    // This helps diagnosing in case code tries to wrongly access such
    // entries.
    static mirror::Class* GetWeakClassSentinel() {
@@ -227,7 +253,7 @@ index 97eac64..8d1677a 100644
  
    // Create a normal LinearAlloc or low 4gb version if we are 64 bit AOT compiler.
 diff --git a/art/runtime/thread-inl.h b/art/runtime/thread-inl.h
-index 432453e..7f37a0b 100644
+index 6677123..06f6d3d 100644
 --- a/art/runtime/thread-inl.h
 +++ b/art/runtime/thread-inl.h
 @@ -44,7 +44,8 @@ inline size_t Thread::GetStackOverflowProtectedSize() {
@@ -241,7 +267,7 @@ index 432453e..7f37a0b 100644
  
  inline ObjPtr<mirror::Object> Thread::DecodeJObject(jobject obj) const {
 diff --git a/art/runtime/thread.h b/art/runtime/thread.h
-index 8ce9854..0998620 100644
+index 35e8fe8..a2ad30e 100644
 --- a/art/runtime/thread.h
 +++ b/art/runtime/thread.h
 @@ -28,6 +28,7 @@
@@ -252,7 +278,7 @@ index 8ce9854..0998620 100644
  #include "base/locks.h"
  #include "base/macros.h"
  #include "base/pointer_size.h"
-@@ -1336,7 +1337,7 @@ class EXPORT Thread {
+@@ -1285,7 +1286,7 @@ class EXPORT Thread {
    static mirror::Throwable* GetDeoptimizationException() {
      // Note that the mirror::Throwable must be aligned to kObjectAlignment or else it cannot be
      // represented by ObjPtr.

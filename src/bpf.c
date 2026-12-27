@@ -39,7 +39,7 @@ static long map_open(int fd, struct map *m) {
     if (fstat(fd, &s) < 0) return -9;
     if (!S_ISREG(s.st_mode) || pread(fd, &h, sizeof h, 0) != sizeof h || h.magic != MAGIC || !h.map) return -22;
     m->size = (size_t)s.st_size;
-    m->h = mmap(NULL, m->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    m->h = mmap((void *)place, m->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (m->h == MAP_FAILED) return err(-1);
     shared_lock(&m->h->lock);
     return 0;

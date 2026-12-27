@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Development only: build the camera and droidcrate's gralloc wrapper for arm64 Android 15.
+# Development only: build the camera for arm64 Android 15.
 # Needs the NDK, the SDK and the Android 15 camera interfaces in camera/aidl-src, or where DROIDCRATE_AIDL_SRC says.
 # They are these folders of https://android.googlesource.com/platform/hardware/interfaces (tag android-15.0.0_r36):
 # camera/provider/aidl, camera/device/aidl, camera/common/aidl, camera/metadata/aidl, common/aidl, common/fmq/aidl, graphics/common/aidl
-# Both outputs are stripped and committed, so nobody else needs the NDK.
+# The result is stripped and committed, so nobody else needs the NDK.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -76,15 +76,8 @@ compile() {   # compile FILE: its object is named after its path
 export -f compile; export CXX GEN BINDER_INC SDK OUT ROOT
 { echo "$ROOT/droidcrate_camera.cpp"; mapfile_srcs; } | tr '\n' '\0' \
   | xargs -0 -n 1 -P "$(sysctl -n hw.perflevel0.logicalcpu)" bash -c 'compile "$0"'
-"$CXX" -static-libstdc++ -Wl,-z,max-page-size=16384 -o "$ROOT/droidcrate-camera" "$OUT"/obj/*.o -lbinder_ndk -llog -landroid -ldl
+"${CXX%++}" -std=c11 -O2 -Wall -Wextra -c -o "$OUT/obj/buffer.o" "$ROOT/../drivers/buffer.c"
+"$CXX" -static-libstdc++ -Wl,-z,max-page-size=16384 -o "$ROOT/droidcrate-camera" "$OUT"/obj/*.o -lbinder_ndk -llog
 "$PREBUILT/bin/llvm-strip" --strip-all "$ROOT/droidcrate-camera"   # ~2.4 MB -> ~0.5 MB; this copy ships in git
 chmod +x "$ROOT/droidcrate-camera"
 echo "built $ROOT/droidcrate-camera"
-
-# gralloc wrapper: plain C with no C++ runtime, so it loads in every process's sphal namespace
-"$PREBUILT/bin/aarch64-linux-android35-clang" -std=c11 -shared -fPIC -O2 -Wall -Wextra -Wno-unused-parameter \
-  -fvisibility=hidden -Wl,-soname,gralloc.droidcrate.so -Wl,-z,max-page-size=16384 \
-  -o "$ROOT/droidcrate-gralloc.so" "$ROOT/dc_gralloc.c" -llog
-"$PREBUILT/bin/llvm-strip" --strip-all "$ROOT/droidcrate-gralloc.so"
-chmod 644 "$ROOT/droidcrate-gralloc.so"
-echo "built $ROOT/droidcrate-gralloc.so"

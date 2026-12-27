@@ -24,6 +24,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 void patch_lock(void) { pthread_mutex_lock(&lock); }
 void patch_unlock(void) { pthread_mutex_unlock(&lock); }
+void patch_after_fork(void) { pthread_mutex_init(&lock, NULL); }
 
 // Could this word be an instruction? About a third of all random words can't.
 static bool instruction(uint32_t w) {
@@ -102,7 +103,7 @@ static size_t scan(uint32_t *code, uint32_t *end) {
 }
 
 void patch_known(uint64_t start, size_t len, uint64_t pool, size_t pool_len) {
-    struct region *r = calloc(1, sizeof *r);
+    struct region *r = keep_new(sizeof *r);
     r->start = start;
     r->end = start + len;
     r->pool = pool_len ? pool : 0;
@@ -157,7 +158,7 @@ void patch_drop_unused(uint64_t start, size_t len) {
         if (used) { at = &r->next; continue; }
         if (r->pool) munmap((void *)r->pool, r->pool_len);
         *at = r->next;
-        free(r);
+        keep_free(r);
     }
     patch_unlock();
 }
@@ -177,7 +178,7 @@ void patch_forget(uint64_t start, size_t len, bool gone) {
         if (gone && start <= r->start && r->end <= start + len) {
             if (r->pool) munmap((void *)r->pool, r->pool_len);
             *p = r->next;
-            free(r);
+            keep_free(r);
         } else {
             if (start < r->end && r->start < start + len) r->stale = true;  // part of it is about to change
             p = &r->next;

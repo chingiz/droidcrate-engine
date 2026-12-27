@@ -52,6 +52,12 @@ def setting(start):
             return make[at:end].rstrip("\n")
 
 
+# Android 7.0 has one of the two. Its build file makes the whole runtime, so all of that goes along
+for d in ("openjdkjvm-24", "art/24"):
+    shutil.rmtree(out / d, ignore_errors=True)
+shutil.copytree("art-src-24/art/runtime/openjdkjvm", out / "openjdkjvm-24")
+shutil.copytree("art/24", out / "art/24", ignore=shutil.ignore_patterns("prebuilt", "__pycache__"))
+
 inc = setting("INC := ").replace("-I$(O)/gen/cxx", "-I$(OUT)/cxx").replace(" -I$(O)/gen ", " ")
 inc = inc.replace("openjdkjvmti openjdkjvmti/include .)", ".) -I../openjdkjvmti -I../openjdkjvmti/include")
 text = pathlib.Path("dist/openjdk-source/Makefile").read_text()

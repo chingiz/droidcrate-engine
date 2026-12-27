@@ -40,9 +40,9 @@ if part apps; then
 fi
 if part location; then
   sh_ appops set com.android.shell android:mock_location allow
-  sh_ cmd location set-location-enabled true
-  sh_ cmd location providers add-test-provider gps >/dev/null 2>&1
-  { sleep 5; sh_ cmd location providers set-test-provider-enabled gps true; sh_ cmd location providers set-test-provider-location gps --location 52.2297,21.0122; } >/dev/null &
+  old="$(sh_ ls /system/bin/droidcrate-location 2>/dev/null | grep "^/")"   # before Android 12, see tools/
+  [[ -n "$old" ]] || { sh_ cmd location set-location-enabled true; sh_ cmd location providers add-test-provider gps >/dev/null 2>&1; }
+  { sleep 5; [[ -z "$old" ]] || { sh_ droidcrate-location 52.2297 21.0122; exit; }; sh_ cmd location providers set-test-provider-enabled gps true; sh_ cmd location providers set-test-provider-location gps --location 52.2297,21.0122; } >/dev/null &
   probe mock_location "$tests#mockLocationDelivered"
   wait
 fi

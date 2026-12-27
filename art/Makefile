@@ -1,8 +1,8 @@
 # Development only: rebuild Android's runtime (ART) with the Android NDK, so that its heap can live
-# above 4 GB (see art/README.md). Needs art-src/ (scripts/fetch-art.sh) and rootfs/ (scripts/setup.sh).
+# above 4 GB (see art/README.md). Needs art-src/ (scripts/fetch-art.sh) and rootfs-35/ (scripts/setup.sh).
 #   make -C art          build the libraries into build/art/out
 #   make -C art patch    save the changes made in art-src/ as droidcrate.patch
-#   make -C art install  put them into rootfs/ (the originals are kept as *.orig)
+#   make -C art install  put them into rootfs-35/ (the originals are kept as *.orig)
 NDK   ?= /opt/homebrew/share/android-ndk
 BIN   := $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/bin
 SYS   := $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot
@@ -10,7 +10,7 @@ SRC   := ../art-src
 A     := $(SRC)/art
 O     := ../build/art
 OUT   := $(O)/out
-ROOT  := ../rootfs
+ROOT  := ../rootfs-35
 ARTFS := $(ROOT)/apex/com.android.art/lib64
 MAKEFLAGS += -j$(shell sysctl -n hw.ncpu)
 
@@ -25,7 +25,7 @@ DEFS = $(LIBARTDEF) -DNDEBUG -DART_TARGET -DART_TARGET_ANDROID -DART_ENABLE_CODE
   -DART_STACK_OVERFLOW_GAP_arm=8192 -DART_STACK_OVERFLOW_GAP_arm64=8192 -DART_STACK_OVERFLOW_GAP_riscv64=8192 \
   -DART_STACK_OVERFLOW_GAP_x86=8192 -DART_STACK_OVERFLOW_GAP_x86_64=8192 -DART_FRAME_SIZE_LIMIT=1744 \
   -DART_BASE_ADDRESS=0x70000000 '-DART_BASE_ADDRESS_MIN_DELTA=(-0x1000000)' -DART_BASE_ADDRESS_MAX_DELTA=0x1000000 \
-  -DVIXL_INCLUDE_TARGET_AARCH64 -DVIXL_CODE_BUFFER_MALLOC -DINCFS_SUPPORT_DISABLED=1 -DZLIB_CONST $(EXTRA)
+  -DVIXL_INCLUDE_TARGET_AARCH64 -DVIXL_CODE_BUFFER_MALLOC -DINCFS_SUPPORT_DISABLED=1 -DZLIB_CONST -DFMT_CONSTEVAL= $(EXTRA)
 
 # Android's C++ library calls its namespace std::__1, the NDK's std::__ndk1: same library, other name.
 INC := -nostdinc++ -I$(O)/gen/cxx -isystem $(SYS)/usr/include/c++/v1 -I$(O)/gen -Istubs -Istubs/x/y \

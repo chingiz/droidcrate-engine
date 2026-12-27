@@ -1,10 +1,10 @@
 # droidcrate-engine
 
-Runs Android 15 on an Apple Silicon Mac as ordinary macOS processes. No VM, no emulator, no Hypervisor.framework, no
-dependencies: C and assembly, built with Apple's command line tools.
+Runs Android 15, or Android 7.0, on an Apple Silicon Mac as ordinary macOS processes. No VM, no emulator, no
+Hypervisor.framework, no dependencies: C and assembly, built with Apple's command line tools.
 
-It starts Android from a system image in about 5 seconds, with Android's own `init`, `zygote` and `system_server`. `adb`
-connects, apps install and open, and the engine shows the screen in a window of its own. An idle Android takes about 1.2 GB
+It starts Android from a system image in 2 to 4 seconds, with Android's own `init`, `zygote` and `system_server`. `adb`
+connects, apps install and open, and the engine shows the screen in a window of its own. An idle Android takes about 1.3 GB
 of memory. It is the `native` backend of [droidcrate](https://github.com/chingiz/droidcrate).
 
 **It is an experiment.** Read the [known gaps](#known-gaps) before you rely on it.
@@ -29,9 +29,18 @@ cd droidcrate-engine
 ./scripts/setup.sh
 ```
 
-This builds the engine, downloads Android 15 (694 MB from Docker Hub, as published by
-[redroid](https://github.com/remote-android/redroid-doc); 2 GB on disk) and prepares it, which takes some seconds. It needs no
-Docker. To update, run `git pull` and `./scripts/setup.sh` again; Android isn't downloaded twice.
+This builds the engine, downloads Android 15 from Google (769 MB, 2 GB on disk) and prepares it, which takes some seconds.
+Google's image is under the [license of the Android SDK](https://developer.android.com/studio/terms); the setup asks whether you
+accept it, unless you did so in Android Studio. To update, run `git pull` and `./scripts/setup.sh` again; Android isn't
+downloaded twice.
+
+For Android 7.0 there is `./scripts/setup.sh --api 24` (306 MB, 1 GB on disk), which makes `rootfs-24/` next to `rootfs-35/`.
+Start it with `boot --root rootfs-24`. An instance belongs to the version it was started with: Android can't go back to an
+older one, and the two are too far apart to go forward. What each version can do is [below](#android-versions).
+
+The image is the one that Google makes for its emulator. The setup leaves out what needs the emulator's hardware, and puts in our
+own drivers and runtime. Up to version 0.3 it was redroid's build of Android 15, whose data Google's can't use:
+`scripts/move-device.py OLD NEW` moves apps, their data and files from an instance of that time to a new one.
 
 A clone next to a clone of droidcrate is found by it.
 
@@ -66,8 +75,8 @@ as fits. Window > Show Frame takes the frame away. Size and place are kept in th
 For apps that use Google Play services there is [microG](https://microg.org), an open replacement:
 
 ```sh
-./scripts/google.sh                                                   # once: downloads it (113 MB) and makes rootfs-google/
-./build/droidcrate-engine boot --root rootfs-google --instance ~/my-android --port 5650
+./scripts/google.sh                                                   # once: downloads it (113 MB) and makes rootfs-35-google/
+./build/droidcrate-engine boot --root rootfs-35-google --instance ~/my-android --port 5650
 ```
 
 An instance can be started with and without it. Its data stays: Android takes the change for an update of itself.
@@ -79,6 +88,21 @@ Single Android programs run too, without starting Android:
 ./build/droidcrate-engine sh     # Android's shell
 ./build/droidcrate-engine --trace toybox true    # every system call
 ```
+
+## Android versions
+
+| | Android 15 (API 35) | Android 7.0 (API 24) |
+| --- | --- | --- |
+| Apps, window, adb, internet, files, location, sound, screenshots, going offline | yes | yes |
+| Cameras | yes | not yet |
+| Google Play services (microG) | yes | not yet |
+| Recording H.264 video | yes | no: Android 7's own encoder crashes. VP8 works |
+| droidcrate's 15 checks | 14, and 15 with microG | 13, all but the camera and Google Play services |
+
+Android 7.0 is as Google left it in 2017: its WebView is version 52, and it doesn't know the certificate authority of Let's
+Encrypt, so apps can't open sites that use it.
+
+An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code, whatever the version of Android.
 
 ## How it works
 
@@ -109,13 +133,25 @@ Single Android programs run too, without starting Android:
   `localhost` is the Mac's, and so is its own address 10.0.2.2, which means the Mac on Google's emulator too.
 - `src/bpf.c` accepts Android's network filters and stores their tables, but never runs them.
 - `src/quirks.c` lists the functions in Android's files that are replaced by a fixed answer.
+- `drivers/` has what a phone maker adds to Android: drivers for the screen (`display.cpp`), for graphics memory (`gralloc.c`,
+  `mapper.c`) and for drawing. The last one is Google's SwiftShader, a Vulkan that draws with the CPU; its shaders avoid
+  register x18, which macOS clears at every context switch. Android's own ANGLE makes OpenGL ES 3.1 of it. Android 7 has
+  other interfaces for all of that: `hwcomposer.c` for the screen, `audio.c` for sound, and an older SwiftShader that is an
+  OpenGL ES 3.0 by itself.
 - `src/window.c`: the display driver hands every finished picture to the window as shared memory. Nothing is encoded, and
   while no window is open Android doesn't put pictures together. `src/frame.c` draws the phone around the picture.
   `src/input.c` is a touchscreen and a set of keys, as Linux input devices, that the window writes to.
 - `phone/` fits Android to that phone, without any code: the size of its round corners, so that the clock keeps clear of
   them, and that holding Power opens the power menu. Android's camera app gets its picture at the top and its buttons above
   Android's own; it was made for shorter screens, and before Android 15 drew apps behind its bars.
-
+- `versions/` has what is special about each version of Android: which image, what is left out of it, and the settings it
+  starts with.
+- Android 7 uses register x18 for itself. macOS keeps it for programs that were built for macOS 12, so the engine is built
+  a second time as such a one, `droidcrate-engine-old`, and starts that by itself when it is needed. macOS decides this when a
+  program starts, not when it forks, so there `fork` is a new process that takes over its parent's memory (`src/fork.c`).
+- `tools/` are two small commands for Android 7: one sets the location, which newer versions can do by themselves, and one hands
+  the Mac's proxy to Android, whose Ethernet ignored it then.
+- `src/selinux.c` answers for SELinux, without which Android's own programs refuse to start. It allows everything.
 - `google/` makes microG a part of Android, in a copy of its files. Apps check that Google signed Play services, so Android
   has to show them Google's signature for microG. The rule for that is as narrow as LineageOS's: only for its two packages, and
   only if microG's own key signed them. It is one small file that Android's server loads before its own classes
@@ -133,27 +169,28 @@ starts like a phone maker's (`camera/`).
 
 ## Measurements
 
-On an M5 MacBook Air with macOS 27.2, December 2026. For comparison, the same Android 15 in a Linux VM on the same Mac.
+On an M5 MacBook Air with macOS 27.2, December 2026. For comparison, Android 15 in a Linux VM on the same Mac
+(redroid's build, which the engine ran too until version 0.3).
 
 | | Android in a VM | This engine |
 | --- | --- | --- |
-| From nothing to a booted Android | 15 s, or 5.3–6.4 s if the VM is up | 5.1 s; 5.2 s with a new instance |
-| Open an app (`TotalTime`, not running before) | 340 ms | 353–368 ms |
-| Memory with an app open, idle | 4.2 GB | 1.2 GB |
-| CPU when idle, of one core | 2.0 % | 1.8 % |
+| From nothing to a booted Android | 15 s, or 5.3–6.4 s if the VM is up | 2.1 s; 3.5 s with a new instance |
+| Open an app (`TotalTime`, not running before) | 340 ms | 385 ms |
+| Memory with an app open, idle | 4.2 GB | 1.3 GB |
+| CPU when idle, of one core | 2.0 % | 1.9 % |
 | Checks passed, of 15 | 14 | 14 |
 
 The checks are droidcrate's: permission dialogs, several processes, WebView, camera, location, deep links, going offline,
 tablet size and so on. The one that fails needs Google Play services; with microG it passes, too.
 
-1.2 GB is what the Mac gets back when the engine's Android stops. Adding up its 84 processes with Apple's `footprint` gives
-1.8 GB, because pages that several processes share are counted more than once.
+1.3 GB is what the Mac gets back when the engine's Android stops. Adding up its 89 processes with Apple's `footprint` gives
+1.9 GB, because pages that several processes share are counted more than once.
 
-Drawing is done by the CPU. Fast scrolling takes 0.4 cores at 15 pictures per second, 1.6 at 30 (the default) and 3.1 at 60.
-The window itself adds 3 % of a core, and nothing when the picture stands still.
+Drawing is done by the CPU. With version 0.3, fast scrolling took 0.4 cores at 15 pictures per second, 1.6 at 30 (the default) and 3.1 at 60.
+The window itself added 3 % of a core, and nothing when the picture stands still.
 
 <details>
-<summary>Single operations</summary>
+<summary>Single operations (with version 0.3)</summary>
 
 | Android programs, median of 5 | VM | Engine |
 | --- | --- | --- |
@@ -196,6 +233,8 @@ The linked list shows what the moved heap costs: one more instruction per step.
 
 - Google Play services are microG's, if you switch them on: there is no Play Store, no buying in apps and no Play Integrity, and
   what microG hasn't rebuilt is missing.
+- Android 7 has no camera and no Google Play services yet, see [Android versions](#android-versions). It has no OpenGL ES 1
+  and no WebGL.
 - In the window, only the letters of an American keyboard can be typed. Pinching and pasting haven't been tried yet.
 - No debuggers (`ptrace`), so Android writes no crash reports of native code; see `run/engine.log`. A program may ask to
   be traced by its parent, as anti-tamper code does, but nobody can trace it. System call filters of apps have no effect.
@@ -224,7 +263,9 @@ The linked list shows what the moved heap costs: one more instruction per step.
 ```sh
 ./scripts/test.sh                        # compares with what real Linux said (tests/expected); needs the Android NDK
 ./scripts/test.sh commands               # only shell commands; doesn't need it
-./scripts/test-android.sh                # starts a new Android: shared storage, cameras, video; needs the Android SDK
+./scripts/test-android.sh                # starts a new Android: a service, shared storage, colors, cameras, video; needs the SDK and NDK
+API=24 ./scripts/test-android.sh         # the same with Android 7: shared storage, colors, sound, internet, video
+ENGINE=build/droidcrate-engine-old ./scripts/test.sh   # the build for Android 7, and that it keeps register x18
 ./scripts/test-google.sh                 # starts a new Android with microG: Google's libraries for maps, location and more
 ./scripts/probes.sh ~/my-android 5650    # droidcrate's 15 checks on a started Android; needs its test project
 ./scripts/bench.sh ~/other-android 5651  # boot, app start, install, CPU and memory
@@ -243,17 +284,18 @@ Java without starting Android:
 droidcrate-engine is free for personal use under its own [license](LICENSE). For anything else, ask first in an
 [issue](https://github.com/chingiz/droidcrate-engine/issues).
 
-`art/`, `openjdk-source/` and `camera/` have licenses of their own, see [THIRD-PARTY.md](THIRD-PARTY.md). `rootfs/`, which the
-setup makes, holds Google's and others' files under their licenses and is never committed.
+`art/`, `openjdk-source/` and `camera/` have licenses of their own, and so do parts of `drivers/`, see
+[THIRD-PARTY.md](THIRD-PARTY.md). `rootfs-35/` and `rootfs-24/`, which the setup makes, hold Google's and others' files under
+their licenses and are never committed.
 
 ## Release
 
 ```sh
-echo 0.3.0 > VERSION
-scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.3.0-arm64.tar.gz
+echo 0.4.0 > VERSION
+scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.4.0-arm64.tar.gz
 scripts/dist.sh "Developer ID Application: NAME (TEAM)" PROFILE   # the same, signed and notarized by Apple
 ```
 
-Upload it as release `v0.3.0` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
+Upload it as release `v0.4.0` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
 a login saved by `xcrun notarytool store-credentials PROFILE`. The first signed version also needs `ENGINE_TEAM` in droidcrate,
 and the note about signing taken out of `dist/README.md`.

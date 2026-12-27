@@ -58,7 +58,7 @@ void memory_facts(uint64_t *total, uint64_t *available, uint64_t *cached) {
 }
 
 static void maps(FILE *f) {
-    mach_vm_address_t at = 0;
+    mach_vm_address_t at = place;  // below that is only what belongs to macOS
     mach_vm_size_t len;
     natural_t depth = 0;
     for (;; at += len) {
@@ -177,7 +177,8 @@ static int process_file(struct proc *p, int tid, const char *name, FILE *f) {
     if (!strncmp(name, "attr/", 5)) {
         name += 5;
         if (!listed("current exec fscreate keycreate prev sockcreate", name)) return NONE;
-        if (f && (IS("current") || IS("prev"))) fwrite(p->label, 1, strlen(p->label) + 1, f);
+        const char *is = selinux_read(p, name);
+        if (f && *is) fwrite(is, 1, strlen(is) + 1, f);
         return CONTROL;
     }
     if (!strncmp(name, "ns/", 3)) return listed("cgroup ipc mnt net pid user uts", name + 3) ? (f && !strcmp(name + 3, "mnt") ? fprintf(f, "%d%s", p->ns, p->own_mounts ? " own" : "") : 0, TEXT) : NONE;
@@ -192,7 +193,7 @@ static int process_file(struct proc *p, int tid, const char *name, FILE *f) {
         if (p == me) maps(f);
     } else if (IS("mounts")) mounts(f, false);
     else if (IS("mountinfo")) mounts(f, true);
-    else if (IS("cgroup")) fprintf(f, "0::%s\n", p->cgroup);
+    else if (IS("cgroup")) fprintf(f, "%s0::%s\n", world->api < 29 ? "2:cpuset:/\n1:cpu:/\n" : "", p->cgroup);
     else if (IS("oom_score")) fprintf(f, "%d\n", p->oom_adj > 0 ? p->oom_adj : 0);
     else if (IS("personality")) fprintf(f, "00000000\n");
     else if (IS("schedstat")) { usage_of(p, &u); fprintf(f, "%llu 0 1\n", (u.user + u.sys) * (1000000000 / HZ)); }
@@ -234,6 +235,16 @@ static int process_file(struct proc *p, int tid, const char *name, FILE *f) {
 }
 
 static int net_file(const char *name, FILE *f) {
+    if (!strncmp(name, "xt_qtaguid", 10) && world->api < 29) {  // how much each app has sent. Nothing, as far as we know.
+        name += 10;
+        if (!*name) return FOLDER;
+        if (IS("/ctrl")) return CONTROL;
+        if (IS("/stats")) { if (f) fputs("idx iface acct_tag_hex uid_tag_int cnt_set rx_bytes rx_packets tx_bytes tx_packets rx_tcp_bytes rx_tcp_packets rx_udp_bytes rx_udp_packets "
+            "rx_other_bytes rx_other_packets tx_tcp_bytes tx_tcp_packets tx_udp_bytes tx_udp_packets tx_other_bytes tx_other_packets\n", f);
+            return TEXT; }
+        if (IS("/iface_stat_fmt")) { if (f) fputs("ifname total_skb_rx_bytes total_skb_rx_packets total_skb_tx_bytes total_skb_tx_packets\n", f); return TEXT; }
+        return IS("/iface_stat_all") ? TEXT : NONE;
+    }
     if (!listed(net_files, name)) return NONE;
     if (!f) return TEXT;
     if (IS("dev")) fprintf(f, "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
@@ -271,6 +282,13 @@ static int general_file(const char *name, FILE *f) {
         {"swaps", "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"}, {"loadavg", "0.10 0.10 0.10 1/400 1000\n"},
         {"cgroups", "#subsys_name\thierarchy\tnum_cgroups\tenabled\ncpuset\t0\t1\t1\ncpu\t0\t1\t1\nmemory\t0\t1\t0\nfreezer\t0\t1\t1\n"},
     };
+    if (IS("config.gz")) {  // packed: "# CONFIG_VMAP_STACK is not set". Android's system server only wants it to be there.
+        static const char packed[] = "\037\213\010\000\000\000\000\000\000\003\001\037\000\340\377# CONFIG_VMAP_STACK is not set\012\273J\347\262\037\000\000";
+        _Static_assert(sizeof packed == 54, "all of it");
+        if (f) fwrite(packed, 1, sizeof packed, f);
+        return TEXT;
+    }
+    if (f && IS("filesystems")) fputs("nodev\tselinuxfs\n", f);
     for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++) if (IS(fixed[i].name)) { if (f) fputs(fixed[i].text, f); return TEXT; }
     if (IS("sys/kernel/random/boot_id")) { if (f) fprintf(f, "%s\n", world->boot_id); return TEXT; }
     if (IS("sys/kernel/random/uuid")) {
@@ -353,6 +371,7 @@ static int look(const char *guest, FILE *f) {
         if (f && IS("mems")) fprintf(f, "0\n");
         return CONTROL;
     }
+    if (selinux_asks(guest)) return CONTROL;
     if (cgroup_file(guest, folder, &name) && listed(cgroup_files, name)) {
         char dir[512];
         snprintf(dir, sizeof dir, CGROUPS "%s", strcmp(folder, "/") ? folder : "");
@@ -376,13 +395,21 @@ static int look(const char *guest, FILE *f) {
 
 // ---- writing -----------------------------------------------------------------------------------
 
-struct control { char path[600]; };
+struct control { char path[600], answer[256]; size_t left; };
 
 long control_write(struct file *file, const char *buf, uint64_t len) {
     const char *guest = ((struct control *)file->data)->path, *name = strrchr(guest, '/') + 1;
     char text[128], folder[256];
     snprintf(text, sizeof text, "%.*s", len < 127 ? (int)len : 127, buf);
     const char *cg;
+    if (selinux_asks(guest)) {
+        char question[1024];
+        snprintf(question, sizeof question, "%.*s", (int)len, buf);
+        struct control *c = file->data;
+        selinux_answer(guest, question, c->answer);
+        c->left = strcmp(name, "user") ? strlen(c->answer) : 3 + strlen(c->answer + 2);
+        return (long)len;
+    }
     if (cgroup_file(guest, folder, &cg)) {
         int pid = atoi(text);
         struct proc *p = pid ? proc_find(pid_out(pid)) : me;
@@ -407,8 +434,15 @@ long control_write(struct file *file, const char *buf, uint64_t len) {
         if (pid_out(tid) == p->pid) strlcpy(p->name, text, sizeof p->name);
         struct thread *t = thread_find(tid);
         if (t) strlcpy(t->name, text, sizeof t->name);
-    } else if (p && !strcmp(name, "current") && len) snprintf(p->label, sizeof p->label, "%.*s", (int)(len < sizeof p->label ? len : sizeof p->label - 1), buf);
+    } else if (p && strstr(guest, "/attr/")) selinux_write(p, name, buf, len);
     return (long)len;
+}
+long control_read(struct file *file, char *buf, uint64_t len) {
+    struct control *c = file->data;
+    size_t n = c->left < len ? c->left : len;
+    memcpy(buf, c->answer, n);
+    c->left = 0;
+    return (long)n;
 }
 
 // ---- folders -----------------------------------------------------------------------------------
@@ -418,7 +452,7 @@ struct folder { char path[1024]; char *names; size_t used, room; int count, at; 
 static void add(struct folder *d, uint8_t type, const char *name) {
     size_t n = strlen(name) + 2;
     for (size_t at = 0; at < d->used; at += strlen(d->names + at + 1) + 2) if (!strcmp(d->names + at + 1, name)) return;
-    if (d->used + n > d->room) d->names = realloc(d->names, d->room = d->room * 2 + n + 1024);
+    if (d->used + n > d->room) d->names = keep_more(d->names, d->room = d->room * 2 + n + 1024);
     d->names[d->used] = (char)type;
     memcpy(d->names + d->used + 1, name, n - 1);
     d->used += n;
@@ -437,7 +471,7 @@ static void add_list(struct folder *d, const char *list) {
 }
 
 static long folder_open(const char *guest, uint64_t flags) {
-    struct folder *d = calloc(1, sizeof *d);
+    struct folder *d = keep_new(sizeof *d);
     char num[16], host[1024];
     strlcpy(d->path, guest, sizeof d->path);
     add(d, DT_DIR, ".");
@@ -476,7 +510,7 @@ static long folder_open(const char *guest, uint64_t flags) {
     return file_add(fd, FILE_FOLDER, flags, d) ? fd : -24;
 }
 const char *folder_path(struct file *f) { return ((struct folder *)f->data)->path; }
-void folder_close(void *data) { free(((struct folder *)data)->names); free(data); }
+void folder_close(void *data) { keep_free(((struct folder *)data)->names); keep_free(data); }
 
 long folder_read(struct file *f, void *out, uint64_t size) {
     struct entry { uint64_t ino; int64_t off; uint16_t len; uint8_t type; char name[]; } __attribute__((packed));
@@ -531,7 +565,7 @@ long proc_open(struct thread *t, const char *guest, int flags) {
     if (kind == FOLDER) return (flags & 3) ? -21 : folder_open(guest, flags & O_CLOEXEC ? 02000000 : 0);
     if (flags & O_DIRECTORY) return -20;
     if (kind == CONTROL && flags & 3) {
-        struct control *c = calloc(1, sizeof *c);
+        struct control *c = keep_new(sizeof *c);
         strlcpy(c->path, guest, sizeof c->path);
         int fd = kqueue();
         if (fd < 0) return err(-1);

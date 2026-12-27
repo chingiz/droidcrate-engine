@@ -1,8 +1,8 @@
 diff --git a/art/compiler/optimizing/code_generator_arm64.cc b/art/compiler/optimizing/code_generator_arm64.cc
-index 369d21a..c7ffe75 100644
+index 226e534..53740b9 100644
 --- a/art/compiler/optimizing/code_generator_arm64.cc
 +++ b/art/compiler/optimizing/code_generator_arm64.cc
-@@ -76,6 +76,7 @@ namespace arm64 {
+@@ -72,6 +72,7 @@ namespace arm64 {
  using helpers::ARM64EncodableConstantOrRegister;
  using helpers::ArtVixlRegCodeCoherentForRegSet;
  using helpers::CPURegisterFrom;
@@ -10,7 +10,7 @@ index 369d21a..c7ffe75 100644
  using helpers::DRegisterFrom;
  using helpers::FPRegisterFrom;
  using helpers::HeapOperand;
-@@ -1961,6 +1962,9 @@ void CodeGeneratorARM64::LoadAcquire(HInstruction* instruction,
+@@ -1860,6 +1861,9 @@ void CodeGeneratorARM64::LoadAcquire(HInstruction* instruction,
  
    // TODO(vixl): Let the MacroAssembler handle MemOperand.
    __ Add(temp_base, src.GetBaseRegister(), OperandFromMemOperand(src));
@@ -20,7 +20,7 @@ index 369d21a..c7ffe75 100644
    {
      // Ensure that between load and MaybeRecordImplicitNullCheck there are no pools emitted.
      MemOperand base = MemOperand(temp_base);
-@@ -2071,6 +2075,9 @@ void CodeGeneratorARM64::StoreRelease(HInstruction* instruction,
+@@ -1970,6 +1974,9 @@ void CodeGeneratorARM64::StoreRelease(HInstruction* instruction,
    // TODO(vixl): Let the MacroAssembler handle this.
    Operand op = OperandFromMemOperand(dst);
    __ Add(temp_base, dst.GetBaseRegister(), op);
@@ -30,7 +30,7 @@ index 369d21a..c7ffe75 100644
    MemOperand base = MemOperand(temp_base);
    // Ensure that between store and MaybeRecordImplicitNullCheck there are no pools emitted.
    switch (type) {
-@@ -2916,7 +2923,7 @@ void InstructionCodeGeneratorARM64::VisitArrayGet(HArrayGet* instruction) {
+@@ -2799,7 +2806,7 @@ void InstructionCodeGeneratorARM64::VisitArrayGet(HArrayGet* instruction) {
            int64_t adjusted_offset =
                static_cast<int64_t>(count_offset) - static_cast<int64_t>(offset);
            // Note that `adjusted_offset` is negative, so this will be a LDUR.
@@ -39,7 +39,7 @@ index 369d21a..c7ffe75 100644
          } else {
            __ Ldr(length, HeapOperand(obj, count_offset));
          }
-@@ -4918,7 +4925,7 @@ void InstructionCodeGeneratorARM64::VisitInvokeInterface(HInvokeInterface* invok
+@@ -4794,7 +4801,7 @@ void InstructionCodeGeneratorARM64::VisitInvokeInterface(HInvokeInterface* invok
    }
  
    __ Ldr(temp,
@@ -48,23 +48,15 @@ index 369d21a..c7ffe75 100644
    uint32_t method_offset = static_cast<uint32_t>(ImTable::OffsetOfElement(
        invoke->GetImtIndex(), kArm64PointerSize));
    // temp = temp->GetImtEntryAt(method_offset);
-@@ -5006,6 +5013,7 @@ void CodeGeneratorARM64::LoadMethod(MethodLoadKind load_kind, Location temp, HIn
+@@ -4882,6 +4889,7 @@ void CodeGeneratorARM64::LoadMethod(MethodLoadKind load_kind, Location temp, HIn
        // Note: Boot image is in the low 4GiB and the entry is 32-bit, so emit a 32-bit load.
        uint32_t boot_image_offset = GetBootImageOffset(invoke);
        LoadBootImageRelRoEntry(WRegisterFrom(temp), boot_image_offset);
 +      DecodeReference(GetVIXLAssembler(), XRegisterFrom(temp));  // An `ArtMethod*`, not an object.
        break;
      }
-     case MethodLoadKind::kAppImageRelRo: {
-@@ -5019,6 +5027,7 @@ void CodeGeneratorARM64::LoadMethod(MethodLoadKind load_kind, Location temp, HIn
-       vixl::aarch64::Label* ldr_label =
-           NewAppImageMethodPatch(invoke->GetResolvedMethodReference(), adrp_label);
-       EmitLdrOffsetPlaceholder(ldr_label, WRegisterFrom(temp), XRegisterFrom(temp));
-+      DecodeReference(GetVIXLAssembler(), XRegisterFrom(temp));  // An `ArtMethod*`, not an object.
-       break;
-     }
      case MethodLoadKind::kBssEntry: {
-@@ -5201,7 +5210,7 @@ void CodeGeneratorARM64::GenerateVirtualCall(
+@@ -5064,7 +5072,7 @@ void CodeGeneratorARM64::GenerateVirtualCall(
    MaybeGenerateInlineCacheCheck(invoke, temp);
  
    // temp = temp->GetMethodAt(method_offset);
@@ -73,7 +65,7 @@ index 369d21a..c7ffe75 100644
    // lr = temp->GetEntryPoint();
    __ Ldr(lr, MemOperand(temp, entry_point.SizeValue()));
    {
-@@ -5831,6 +5840,7 @@ void InstructionCodeGeneratorARM64::VisitLoadClass(HLoadClass* cls) NO_THREAD_SA
+@@ -5671,6 +5679,7 @@ void InstructionCodeGeneratorARM64::VisitLoadClass(HLoadClass* cls) NO_THREAD_SA
        __ Ldr(out, codegen_->DeduplicateJitClassLiteral(cls->GetDexFile(),
                                                         cls->GetTypeIndex(),
                                                         cls->GetClass()));
@@ -81,15 +73,7 @@ index 369d21a..c7ffe75 100644
        codegen_->GenerateGcRootFieldLoad(cls,
                                          out_loc,
                                          out.X(),
-@@ -5925,6 +5935,7 @@ void InstructionCodeGeneratorARM64::VisitLoadMethodType(HLoadMethodType* load) {
-       __ Ldr(out, codegen_->DeduplicateJitMethodTypeLiteral(load->GetDexFile(),
-                                                             load->GetProtoIndex(),
-                                                             load->GetMethodType()));
-+      DecodeReference(GetVIXLAssembler(), out);  // The JIT keeps its roots next to the heap.
-       codegen_->GenerateGcRootFieldLoad(load,
-                                         out_loc,
-                                         out.X(),
-@@ -5959,7 +5970,7 @@ void LocationsBuilderARM64::VisitClearException(HClearException* clear) {
+@@ -5742,7 +5751,7 @@ void LocationsBuilderARM64::VisitClearException(HClearException* clear) {
  }
  
  void InstructionCodeGeneratorARM64::VisitClearException([[maybe_unused]] HClearException* clear) {
@@ -98,7 +82,7 @@ index 369d21a..c7ffe75 100644
  }
  
  HLoadString::LoadKind CodeGeneratorARM64::GetSupportedLoadStringKind(
-@@ -6047,7 +6058,7 @@ void InstructionCodeGeneratorARM64::VisitLoadString(HLoadString* load) NO_THREAD
+@@ -5830,7 +5839,7 @@ void InstructionCodeGeneratorARM64::VisitLoadString(HLoadString* load) NO_THREAD
        SlowPathCodeARM64* slow_path =
            new (codegen_->GetScopedAllocator()) LoadStringSlowPathARM64(load);
        codegen_->AddSlowPath(slow_path);
@@ -107,7 +91,7 @@ index 369d21a..c7ffe75 100644
        __ Bind(slow_path->GetExitLabel());
        codegen_->MaybeGenerateMarkingRegisterCheck(/* code= */ __LINE__);
        return;
-@@ -6062,6 +6073,7 @@ void InstructionCodeGeneratorARM64::VisitLoadString(HLoadString* load) NO_THREAD
+@@ -5845,6 +5854,7 @@ void InstructionCodeGeneratorARM64::VisitLoadString(HLoadString* load) NO_THREAD
        __ Ldr(out, codegen_->DeduplicateJitStringLiteral(load->GetDexFile(),
                                                          load->GetStringIndex(),
                                                          load->GetString()));
@@ -115,7 +99,7 @@ index 369d21a..c7ffe75 100644
        codegen_->GenerateGcRootFieldLoad(load,
                                          out_loc,
                                          out.X(),
-@@ -7138,6 +7150,12 @@ void CodeGeneratorARM64::GenerateFieldLoadWithBakerReadBarrier(HInstruction* ins
+@@ -6913,6 +6923,12 @@ void CodeGeneratorARM64::GenerateFieldLoadWithBakerReadBarrier(HInstruction* ins
        ? EncodeBakerReadBarrierAcquireData(src.GetBaseRegister().GetCode(), obj.GetCode())
        : EncodeBakerReadBarrierFieldData(src.GetBaseRegister().GetCode(), obj.GetCode());
  
@@ -128,7 +112,7 @@ index 369d21a..c7ffe75 100644
    {
      ExactAssemblyScope guard(GetVIXLAssembler(),
                               (kPoisonHeapReferences ? 4u : 3u) * vixl::aarch64::kInstructionSize);
-@@ -7252,6 +7270,7 @@ void CodeGeneratorARM64::GenerateArrayLoadWithBakerReadBarrier(HArrayGet* instru
+@@ -7027,6 +7043,7 @@ void CodeGeneratorARM64::GenerateArrayLoadWithBakerReadBarrier(HArrayGet* instru
    }
  
    uint32_t custom_data = EncodeBakerReadBarrierArrayData(temp.GetCode());
@@ -136,7 +120,7 @@ index 369d21a..c7ffe75 100644
  
    {
      ExactAssemblyScope guard(GetVIXLAssembler(),
-@@ -7372,11 +7391,11 @@ void InstructionCodeGeneratorARM64::VisitClassTableGet(HClassTableGet* instructi
+@@ -7147,11 +7164,11 @@ void InstructionCodeGeneratorARM64::VisitClassTableGet(HClassTableGet* instructi
      uint32_t method_offset = mirror::Class::EmbeddedVTableEntryOffset(
          instruction->GetIndex(), kArm64PointerSize).SizeValue();
      __ Ldr(XRegisterFrom(locations->Out()),
@@ -150,7 +134,7 @@ index 369d21a..c7ffe75 100644
          mirror::Class::ImtPtrOffset(kArm64PointerSize).Uint32Value()));
      __ Ldr(XRegisterFrom(locations->Out()),
             MemOperand(XRegisterFrom(locations->Out()), method_offset));
-@@ -7394,7 +7413,7 @@ MemOperand InstructionCodeGeneratorARM64::VecNEONAddress(
+@@ -7169,7 +7186,7 @@ MemOperand InstructionCodeGeneratorARM64::VecNEONAddress(
  
    if (instruction->InputAt(1)->IsIntermediateAddressIndex()) {
      DCHECK(!is_string_char_at);
@@ -159,7 +143,7 @@ index 369d21a..c7ffe75 100644
    }
  
    Location index = locations->InAt(1);
-@@ -7435,11 +7454,13 @@ SVEMemOperand InstructionCodeGeneratorARM64::VecSVEAddress(
+@@ -7210,11 +7227,13 @@ SVEMemOperand InstructionCodeGeneratorARM64::VecSVEAddress(
    size_t shift = ComponentSizeShiftWidth(size);
  
    if (instruction->InputAt(0)->IsIntermediateAddress()) {
@@ -173,7 +157,7 @@ index 369d21a..c7ffe75 100644
    return SVEMemOperand(scratch->X(), XRegisterFrom(index), LSL, shift);
  }
  
-@@ -7591,6 +7612,7 @@ void CodeGeneratorARM64::CompileBakerReadBarrierThunk(Arm64Assembler& assembler,
+@@ -7366,6 +7385,7 @@ void CodeGeneratorARM64::CompileBakerReadBarrierThunk(Arm64Assembler& assembler,
        temps.Exclude(ip0, ip1);
        vixl::aarch64::Label return_label, not_marked, forwarding_address;
        __ Cbz(root_reg, &return_label);
@@ -182,7 +166,7 @@ index 369d21a..c7ffe75 100644
        __ Ldr(ip0.W(), lock_word);
        __ Tbz(ip0.W(), LockWord::kMarkBitStateShift, &not_marked);
 diff --git a/art/compiler/optimizing/common_arm64.h b/art/compiler/optimizing/common_arm64.h
-index 5a51d2c..1e4887b 100644
+index 8b64b2e..65f8695 100644
 --- a/art/compiler/optimizing/common_arm64.h
 +++ b/art/compiler/optimizing/common_arm64.h
 @@ -17,6 +17,7 @@
@@ -193,7 +177,7 @@ index 5a51d2c..1e4887b 100644
  #include "base/macros.h"
  #include "code_generator.h"
  #include "instruction_simplifier_shared.h"
-@@ -188,11 +189,28 @@ inline vixl::aarch64::SVEMemOperand SveStackOperandFrom(Location location) {
+@@ -187,11 +188,28 @@ inline vixl::aarch64::SVEMemOperand SveStackOperandFrom(Location location) {
    return vixl::aarch64::SVEMemOperand(vixl::aarch64::sp, location.GetStackIndex());
  }
  
@@ -223,7 +207,7 @@ index 5a51d2c..1e4887b 100644
  }
  
  inline vixl::aarch64::MemOperand HeapOperand(const vixl::aarch64::Register& base,
-@@ -201,7 +219,8 @@ inline vixl::aarch64::MemOperand HeapOperand(const vixl::aarch64::Register& base
+@@ -200,7 +218,8 @@ inline vixl::aarch64::MemOperand HeapOperand(const vixl::aarch64::Register& base
                                                      unsigned shift_amount = 0) {
    // A heap reference must be 32bit, so fit in a W register.
    DCHECK(base.IsW());
@@ -234,10 +218,10 @@ index 5a51d2c..1e4887b 100644
  
  inline vixl::aarch64::MemOperand HeapOperand(const vixl::aarch64::Register& base,
 diff --git a/art/compiler/optimizing/intrinsics_arm64.cc b/art/compiler/optimizing/intrinsics_arm64.cc
-index 1974d75..925485a 100644
+index d8c7a65..2bd1155 100644
 --- a/art/compiler/optimizing/intrinsics_arm64.cc
 +++ b/art/compiler/optimizing/intrinsics_arm64.cc
-@@ -56,6 +56,8 @@ namespace art HIDDEN {
+@@ -53,6 +53,8 @@ namespace art HIDDEN {
  namespace arm64 {
  
  using helpers::CPURegisterFrom;
@@ -246,23 +230,23 @@ index 1974d75..925485a 100644
  using helpers::DRegisterFrom;
  using helpers::HeapOperand;
  using helpers::LocationFrom;
-@@ -784,6 +786,7 @@ static void GenUnsafeGet(HInvoke* invoke,
-     }
+@@ -728,6 +730,7 @@ static void GenUnsafeGet(HInvoke* invoke,
+                                                    is_volatile);
    } else {
      // Other cases.
 +    DecodeNullableReference(codegen->GetVIXLAssembler(), base);
-     MemOperand mem_op;
-     if (offset_loc.IsConstant()) {
-       mem_op = MemOperand(base.X(), Int64FromLocation(offset_loc));
-@@ -1103,6 +1106,7 @@ static void GenUnsafePut(HInvoke* invoke,
-   Location offset = locations->InAt(kOffsetIndex);      // Long offset.
-   CPURegister value = InputCPURegisterOrZeroRegAt(invoke, kValueIndex);
-   CPURegister source = value;
+     MemOperand mem_op(base.X(), offset);
+     if (is_volatile) {
+       codegen->LoadAcquire(invoke, type, trg, mem_op, /* needs_null_check= */ true);
+@@ -963,6 +966,7 @@ static void GenUnsafePut(HInvoke* invoke,
+   Register offset = XRegisterFrom(locations->InAt(2));  // Long offset.
+   Register value = RegisterFrom(locations->InAt(3), type);
+   Register source = value;
 +  DecodeNullableReference(masm, base);
-   MemOperand mem_op;
-   if (offset.IsConstant()) {
-     mem_op = MemOperand(base.X(), Int64FromLocation(offset));
-@@ -1565,6 +1569,7 @@ class ReadBarrierCasSlowPathARM64 : public SlowPathCodeARM64 {
+   MemOperand mem_op(base.X(), offset);
+ 
+   {
+@@ -1388,6 +1392,7 @@ class ReadBarrierCasSlowPathARM64 : public SlowPathCodeARM64 {
  
      // Recalculate the `tmp_ptr` from main path clobbered by the read barrier above.
      __ Add(tmp_ptr, base_.X(), Operand(offset_));
@@ -270,7 +254,7 @@ index 1974d75..925485a 100644
  
      vixl::aarch64::Label mark_old_value;
      GenerateCompareAndSet(arm64_codegen,
-@@ -1674,6 +1679,7 @@ static void GenUnsafeCas(HInvoke* invoke, DataType::Type type, CodeGeneratorARM6
+@@ -1497,6 +1502,7 @@ static void GenUnsafeCas(HInvoke* invoke, DataType::Type type, CodeGeneratorARM6
      old_value = temps.AcquireSameSizeAs(new_value);
    }
  
@@ -278,7 +262,7 @@ index 1974d75..925485a 100644
    __ Add(tmp_ptr, base.X(), Operand(offset));
  
    GenerateCompareAndSet(codegen,
-@@ -1929,6 +1935,7 @@ static void GenUnsafeGetAndUpdate(HInvoke* invoke,
+@@ -1737,6 +1743,7 @@ static void GenUnsafeGetAndUpdate(HInvoke* invoke,
      codegen->MaybeMarkGCCard(base, /*value=*/arg, new_value_can_be_null);
    }
  
@@ -286,7 +270,7 @@ index 1974d75..925485a 100644
    __ Add(tmp_ptr, base.X(), Operand(offset));
    GenerateGetAndUpdate(codegen,
                         get_and_update_op,
-@@ -2125,6 +2132,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringCompareTo(HInvoke* invoke) {
+@@ -1936,6 +1943,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringCompareTo(HInvoke* invoke) {
    // Promote temp2 to an X reg, ready for LDR.
    temp2 = temp2.X();
  
@@ -295,7 +279,7 @@ index 1974d75..925485a 100644
    // Loop to compare 4x16-bit characters at a time (ok because of string data alignment).
    __ Bind(&loop);
    __ Ldr(temp4, MemOperand(str.X(), temp1.X()));
-@@ -2200,6 +2209,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringCompareTo(HInvoke* invoke) {
+@@ -2011,6 +2020,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringCompareTo(HInvoke* invoke) {
      // Adjust temp1 and temp2 from string pointers to data pointers.
      __ Add(temp1, temp1, Operand(value_offset));
      __ Add(temp2, temp2, Operand(value_offset));
@@ -304,7 +288,7 @@ index 1974d75..925485a 100644
  
      // Complete the move of the compression flag.
      __ Sub(temp0, temp0, Operand(temp3));
-@@ -2308,6 +2319,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringEquals(HInvoke* invoke) {
+@@ -2119,6 +2130,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringEquals(HInvoke* invoke) {
    // Reference equality check, return true if same reference.
    __ Cmp(str, arg);
    __ B(&return_true, eq);
@@ -313,7 +297,7 @@ index 1974d75..925485a 100644
  
    if (!optimizations.GetArgumentIsString()) {
      // Instanceof check for the argument by comparing class fields.
-@@ -2829,6 +2842,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringGetCharsNoCheck(HInvoke* invoke) {
+@@ -2642,6 +2655,8 @@ void IntrinsicCodeGeneratorARM64::VisitStringGetCharsNoCheck(HInvoke* invoke) {
    __ Sub(num_chr, srcEnd, srcBegin);
    // Early out for valid zero-length retrievals.
    __ Cbz(num_chr, &done);
@@ -322,7 +306,7 @@ index 1974d75..925485a 100644
  
    // dst address start to copy to.
    __ Add(dst_ptr, dstObj, Operand(data_offset));
-@@ -3076,14 +3091,16 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopyChar(HInvoke* invoke) {
+@@ -2891,14 +2906,16 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopyChar(HInvoke* invoke) {
  
    // If source and destination are the same, take the slow path. Overlapping copy regions must be
    // copied in reverse and we can't know in all cases if it's needed.
@@ -342,7 +326,7 @@ index 1974d75..925485a 100644
  
    if (!length.IsConstant()) {
      // Merge the following two comparisons into one:
-@@ -3307,12 +3324,12 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopy(HInvoke* invoke) {
+@@ -3122,12 +3139,12 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopy(HInvoke* invoke) {
            // Checked when building locations.
            DCHECK_GE(src_pos_constant, dest_pos_constant);
          } else if (src_pos_constant < dest_pos_constant) {
@@ -357,7 +341,7 @@ index 1974d75..925485a 100644
            __ B(&conditions_on_positions_validated, ne);
          }
          __ Cmp(WRegisterFrom(dest_pos), src_pos_constant);
-@@ -3320,7 +3337,7 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopy(HInvoke* invoke) {
+@@ -3135,7 +3152,7 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopy(HInvoke* invoke) {
        }
      } else {
        if (!optimizations.GetDestinationIsSource()) {
@@ -366,7 +350,7 @@ index 1974d75..925485a 100644
          __ B(&conditions_on_positions_validated, ne);
        }
        __ Cmp(RegisterFrom(src_pos, invoke->InputAt(1)->GetType()),
-@@ -3333,13 +3350,15 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopy(HInvoke* invoke) {
+@@ -3148,13 +3165,15 @@ void IntrinsicCodeGeneratorARM64::VisitSystemArrayCopy(HInvoke* invoke) {
  
    if (!optimizations.GetSourceIsNotNull()) {
      // Bail out if the source is null.
@@ -384,7 +368,7 @@ index 1974d75..925485a 100644
  
    // We have already checked in the LocationsBuilder for the constant case.
    if (!length.IsConstant()) {
-@@ -4051,6 +4070,7 @@ void IntrinsicCodeGeneratorARM64::VisitCRC32UpdateBytes(HInvoke* invoke) {
+@@ -3866,6 +3885,7 @@ void IntrinsicCodeGeneratorARM64::VisitCRC32UpdateBytes(HInvoke* invoke) {
      __ Add(ptr, array, array_data_offset);
      __ Add(ptr, ptr, XRegisterFrom(offset));
    }
@@ -392,7 +376,7 @@ index 1974d75..925485a 100644
  
    Register crc = WRegisterFrom(locations->InAt(0));
    Register out = WRegisterFrom(locations->Out());
-@@ -5015,6 +5035,7 @@ static void GenerateVarHandleGet(HInvoke* invoke,
+@@ -4830,6 +4850,7 @@ static void GenerateVarHandleGet(HInvoke* invoke,
      // The `target.offset` is a temporary, use it for field address.
      Register tmp_ptr = target.offset.X();
      __ Add(tmp_ptr, target.object.X(), target.offset.X());
@@ -400,7 +384,7 @@ index 1974d75..925485a 100644
      codegen->GenerateFieldLoadWithBakerReadBarrier(invoke,
                                                     locations->Out(),
                                                     target.object,
-@@ -5023,7 +5044,7 @@ static void GenerateVarHandleGet(HInvoke* invoke,
+@@ -4838,7 +4859,7 @@ static void GenerateVarHandleGet(HInvoke* invoke,
                                                     use_load_acquire);
      DCHECK(!byte_swap);
    } else {
@@ -409,7 +393,7 @@ index 1974d75..925485a 100644
      CPURegister load_reg = out;
      DataType::Type load_type = type;
      UseScratchRegisterScope temps(masm);
-@@ -5153,7 +5174,7 @@ static void GenerateVarHandleSet(HInvoke* invoke,
+@@ -4968,7 +4989,7 @@ static void GenerateVarHandleSet(HInvoke* invoke,
        GenerateReverseBytes(masm, value_type, source, temp);
        source = temp;
      }
@@ -418,7 +402,7 @@ index 1974d75..925485a 100644
      if (use_store_release) {
        codegen->StoreRelease(invoke, value_type, source, address, /*needs_null_check=*/ false);
      } else {
-@@ -5337,6 +5358,7 @@ static void GenerateVarHandleCompareAndSetOrExchange(HInvoke* invoke,
+@@ -5152,6 +5173,7 @@ static void GenerateVarHandleCompareAndSetOrExchange(HInvoke* invoke,
      tmp_ptr = temps.AcquireX();
    }
    __ Add(tmp_ptr, target.object.X(), target.offset.X());
@@ -426,7 +410,7 @@ index 1974d75..925485a 100644
  
    // Move floating point values to scratch registers.
    // Note that float/double CAS uses bitwise comparison, rather than the operator==.
-@@ -5665,6 +5687,7 @@ static void GenerateVarHandleGetAndUpdate(HInvoke* invoke,
+@@ -5459,6 +5481,7 @@ static void GenerateVarHandleGetAndUpdate(HInvoke* invoke,
      tmp_ptr = temps.AcquireX();
    }
    __ Add(tmp_ptr, target.object.X(), target.offset.X());
@@ -435,7 +419,7 @@ index 1974d75..925485a 100644
    // The load/store type is never floating point.
    DataType::Type load_store_type = is_fp
 diff --git a/art/compiler/optimizing/jit_patches_arm64.cc b/art/compiler/optimizing/jit_patches_arm64.cc
-index 193e913..107a49f 100644
+index 76ba182..ab6d222 100644
 --- a/art/compiler/optimizing/jit_patches_arm64.cc
 +++ b/art/compiler/optimizing/jit_patches_arm64.cc
 @@ -48,7 +48,8 @@ static void PatchJitRootUse(uint8_t* code,
@@ -469,10 +453,10 @@ index 6916082..ce88b1a 100644
    static_assert(LockWord::kMarkBitStateSize == 1u);
    switch (cond) {
 diff --git a/art/dex2oat/dex2oat.cc b/art/dex2oat/dex2oat.cc
-index a8d3d93..878fdce 100644
+index 31a83bd..01758e1 100644
 --- a/art/dex2oat/dex2oat.cc
 +++ b/art/dex2oat/dex2oat.cc
-@@ -600,6 +600,7 @@ class Dex2Oat final {
+@@ -601,6 +601,7 @@ class Dex2Oat final {
      if (end == option.c_str() || *end != '\0') {
        Usage("Failed to parse hexadecimal value for option %s", option.data());
      }
@@ -480,7 +464,7 @@ index a8d3d93..878fdce 100644
    }
  
    bool VerifyProfileData() {
-@@ -2075,7 +2076,7 @@ class Dex2Oat final {
+@@ -2071,7 +2072,7 @@ class Dex2Oat final {
        if (!IsBootImage()) {
          DCHECK_EQ(image_base_, 0u);
          gc::Heap* const heap = Runtime::Current()->GetHeap();
@@ -490,10 +474,10 @@ index a8d3d93..878fdce 100644
        VLOG(compiler) << "Image base=" << reinterpret_cast<void*>(image_base_);
  
 diff --git a/art/dex2oat/linker/image_writer.h b/art/dex2oat/linker/image_writer.h
-index 9364e09..1dba4e5 100644
+index efe8fa2..78ccb1e 100644
 --- a/art/dex2oat/linker/image_writer.h
 +++ b/art/dex2oat/linker/image_writer.h
-@@ -572,7 +572,7 @@ class ImageWriter final {
+@@ -568,7 +568,7 @@ class ImageWriter final {
    // Return true if `obj` is inside of a boot image space that we're compiling against.
    // (Always false when compiling the boot image.)
    ALWAYS_INLINE bool IsInBootImage(const void* obj) const {
@@ -533,19 +517,10 @@ index 70a7035..fff8db8 100644
  
  }  // namespace art
 diff --git a/art/libartbase/base/globals.h b/art/libartbase/base/globals.h
-index 7348444..16a52ad 100644
+index cab7fab..69d982c 100644
 --- a/art/libartbase/base/globals.h
 +++ b/art/libartbase/base/globals.h
-@@ -55,7 +55,7 @@ static constexpr size_t kMaxPageSize = kMinPageSize;
- // this is the value to be used in images files for aligning contents to page size.
- // However, it's temporarily set to 4096 now, to prevent dex2oat from creating sparse files.
- // TODO(b/378794327): Fix this.
--static constexpr size_t kElfSegmentAlignment = kMinPageSize;
-+static constexpr size_t kElfSegmentAlignment = 16384;  // droidcrate-engine: a page on macOS
- 
- // Clion, clang analyzer, etc can falsely believe that "if (kIsDebugBuild)" always
- // returns the same value. By wrapping into a call to another constexpr function, we force it
-@@ -136,7 +136,7 @@ static constexpr bool kHostStaticBuildEnabled = false;
+@@ -134,7 +134,7 @@ static constexpr bool kHostStaticBuildEnabled = false;
  inline ALWAYS_INLINE size_t GetPageSizeSlow() {
    static_assert(kPageSizeAgnostic, "The dynamic version is only for page size agnostic build");
  #ifdef __linux__
@@ -601,7 +576,7 @@ index 0000000..5009b9a
 +
 +#endif  // ART_LIBARTBASE_BASE_HEAP_BASE_H_
 diff --git a/art/libartbase/base/mem_map.cc b/art/libartbase/base/mem_map.cc
-index 5c78561..2cb02e9 100644
+index 0ab47f2..fc6d3b0 100644
 --- a/art/libartbase/base/mem_map.cc
 +++ b/art/libartbase/base/mem_map.cc
 @@ -97,7 +97,8 @@ size_t MemMap::page_size_ = 0;
@@ -624,7 +599,7 @@ index 5c78561..2cb02e9 100644
        TargetMUnmap(actual, page_aligned_byte_count);
        actual = MAP_FAILED;
      }
-@@ -1090,7 +1092,7 @@ void* MemMap::MapInternalArtLow4GBAllocator(size_t length,
+@@ -1084,7 +1086,7 @@ void* MemMap::MapInternalArtLow4GBAllocator(size_t length,
    bool first_run = true;
  
    std::lock_guard<std::mutex> mu(*mem_maps_lock_);
@@ -633,7 +608,7 @@ index 5c78561..2cb02e9 100644
      // Use gMaps as an optimization to skip over large maps.
      // Find the first map which is address > ptr.
      auto it = gMaps->upper_bound(reinterpret_cast<void*>(ptr));
-@@ -1121,7 +1123,7 @@ void* MemMap::MapInternalArtLow4GBAllocator(size_t length,
+@@ -1115,7 +1117,7 @@ void* MemMap::MapInternalArtLow4GBAllocator(size_t length,
        return actual;
      }
  
@@ -642,7 +617,7 @@ index 5c78561..2cb02e9 100644
        // Not enough memory until 4GB.
        if (first_run) {
          // Try another time from the bottom;
-@@ -1184,9 +1186,9 @@ void* MemMap::MapInternal(void* addr,
+@@ -1178,9 +1180,9 @@ void* MemMap::MapInternal(void* addr,
    // 4GB.
    if (low_4gb && (
        // Start out of bounds.
@@ -654,8 +629,26 @@ index 5c78561..2cb02e9 100644
      LOG(ERROR) << "The requested address space (" << addr << ", "
                 << reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(addr) + length)
                 << ") cannot fit in low_4gb";
+@@ -1310,13 +1312,15 @@ void ZeroMemory(void* address, size_t length, bool release_eagerly) {
+ #if defined(__linux__)
+   if (!release_eagerly) {
+     size_t vec_len = (page_end - page_begin) / MemMap::GetPageSize();
+-    std::unique_ptr<unsigned char[]> vec(new unsigned char[vec_len]);
++    // droidcrate-engine: Android sees 4 KB pages, and the answer has a byte for each of those.
++    const size_t step = MemMap::GetPageSize() / sysconf(_SC_PAGE_SIZE);
++    std::unique_ptr<unsigned char[]> vec(new unsigned char[vec_len * step]);
+     if (mincore(page_begin, page_end - page_begin, vec.get()) == 0) {
+       uint8_t* current_page = page_begin;
+       size_t current_size = MemMap::GetPageSize();
+       uint32_t old_state = vec[0] & 0x1;
+       for (size_t i = 1; i < vec_len; ++i) {
+-        uint32_t new_state = vec[i] & 0x1;
++        uint32_t new_state = vec[i * step] & 0x1;
+         if (old_state == new_state) {
+           current_size += MemMap::GetPageSize();
+         } else {
 diff --git a/art/libartbase/base/utils.h b/art/libartbase/base/utils.h
-index 4b86651..e1d757d 100644
+index b5e03dc..e181d7f 100644
 --- a/art/libartbase/base/utils.h
 +++ b/art/libartbase/base/utils.h
 @@ -28,6 +28,7 @@
@@ -705,7 +698,7 @@ index c0f874f..e1ed7df 100644
 +
 +}  // extern "C"
 diff --git a/art/runtime/arch/arm64/asm_support_arm64.S b/art/runtime/arch/arm64/asm_support_arm64.S
-index ae96530..4899306 100644
+index 25f84e7..94ea111 100644
 --- a/art/runtime/arch/arm64/asm_support_arm64.S
 +++ b/art/runtime/arch/arm64/asm_support_arm64.S
 @@ -18,6 +18,7 @@
@@ -729,7 +722,7 @@ index ae96530..4899306 100644
  // Macro to poison (negate) the reference for heap poisoning.
  .macro POISON_HEAP_REF rRef
  #ifdef USE_HEAP_POISONING
-@@ -436,12 +443,13 @@
+@@ -394,12 +401,13 @@
  .endm
  
  // Locking is needed for both managed code and JNI stubs.
@@ -745,7 +738,7 @@ index ae96530..4899306 100644
                                        // Exclusive load/store has no immediate anymore.
      add    x8, \obj, #MIRROR_OBJECT_LOCK_WORD_OFFSET
  1:
-@@ -469,12 +477,13 @@
+@@ -427,12 +435,13 @@
  .endm
  
  // Unlocking is needed for both managed code and JNI stubs.
@@ -778,10 +771,10 @@ index a09872a..098f5f0 100644
      return false;
    }
 diff --git a/art/runtime/arch/arm64/jni_entrypoints_arm64.S b/art/runtime/arch/arm64/jni_entrypoints_arm64.S
-index 2b0a214..8eac350 100644
+index c39dd0a..45d3aae 100644
 --- a/art/runtime/arch/arm64/jni_entrypoints_arm64.S
 +++ b/art/runtime/arch/arm64/jni_entrypoints_arm64.S
-@@ -328,7 +328,7 @@ JNI_SAVE_RETURN_VALUE_TRAMPOLINE art_jni_monitored_method_end, artJniMonitoredMe
+@@ -394,7 +394,7 @@ JNI_SAVE_RETURN_VALUE_TRAMPOLINE art_jni_monitored_method_end, artJniMonitoredMe
       *     All argument registers need to be preserved.
       */
  ENTRY art_jni_lock_object
@@ -790,7 +783,7 @@ index 2b0a214..8eac350 100644
  END art_jni_lock_object
  
      /*
-@@ -380,7 +380,7 @@ END art_jni_lock_object_no_inline
+@@ -444,7 +444,7 @@ END art_jni_lock_object_no_inline
       *     Return registers r0 and d0 need to be preserved.
       */
  ENTRY art_jni_unlock_object
@@ -800,10 +793,10 @@ index 2b0a214..8eac350 100644
  
      /*
 diff --git a/art/runtime/arch/arm64/quick_entrypoints_arm64.S b/art/runtime/arch/arm64/quick_entrypoints_arm64.S
-index 1302b5b..c5f7770 100644
+index 3c2445c..ddddbb4 100644
 --- a/art/runtime/arch/arm64/quick_entrypoints_arm64.S
 +++ b/art/runtime/arch/arm64/quick_entrypoints_arm64.S
-@@ -860,7 +860,7 @@ END art_quick_do_long_jump
+@@ -839,7 +839,7 @@ END art_quick_do_long_jump
       * x0 holds the possibly null object to lock.
       */
  ENTRY art_quick_lock_object
@@ -812,7 +805,7 @@ index 1302b5b..c5f7770 100644
  END art_quick_lock_object
  
      /*
-@@ -884,7 +884,7 @@ END art_quick_lock_object_no_inline
+@@ -863,7 +863,7 @@ END art_quick_lock_object_no_inline
       * x0 holds the possibly null object to unlock.
       */
  ENTRY art_quick_unlock_object
@@ -821,7 +814,7 @@ index 1302b5b..c5f7770 100644
  END art_quick_unlock_object
  
      /*
-@@ -911,7 +911,7 @@ END art_quick_unlock_object_no_inline
+@@ -890,7 +890,7 @@ END art_quick_unlock_object_no_inline
      .extern artThrowClassCastExceptionForObject
  ENTRY art_quick_check_instance_of
      // Type check using the bit string passes null as the target class. In that case just throw.
@@ -830,7 +823,7 @@ index 1302b5b..c5f7770 100644
  
      // Store arguments and link register
      // Stack needs to be 16B aligned on calls.
-@@ -975,6 +975,7 @@ END art_quick_check_instance_of
+@@ -953,6 +953,7 @@ END art_quick_check_instance_of
  #ifdef USE_READ_BARRIER
  #ifdef USE_BAKER_READ_BARRIER
  .macro BAKER_RB_CHECK_GRAY_BIT_AND_LOAD wDest, xObj, offset, gray_slow_path_label
@@ -838,7 +831,7 @@ index 1302b5b..c5f7770 100644
      ldr wIP0, [\xObj, #MIRROR_OBJECT_LOCK_WORD_OFFSET]
      tbnz wIP0, #LOCK_WORD_READ_BARRIER_STATE_SHIFT, \gray_slow_path_label
      // False dependency to avoid needing load/load fence.
-@@ -984,6 +985,7 @@ END art_quick_check_instance_of
+@@ -962,6 +963,7 @@ END art_quick_check_instance_of
  .endm
  
  .macro BAKER_RB_LOAD_AND_MARK wDest, xObj, offset, mark_function
@@ -846,7 +839,7 @@ index 1302b5b..c5f7770 100644
      ldr \wDest, [\xObj, #\offset]                      // Heap reference = 32b; zero-extends to xN.
      UNPOISON_HEAP_REF \wDest
      // Save LR in a register preserved by `art_quick_read_barrier_mark_regNN`
-@@ -1024,7 +1026,9 @@ END art_quick_check_instance_of
+@@ -1002,7 +1004,9 @@ END art_quick_check_instance_of
  #endif  // USE_READ_BARRIER
  
  ENTRY art_quick_aput_obj
@@ -857,7 +850,7 @@ index 1302b5b..c5f7770 100644
  #if defined(USE_READ_BARRIER) && !defined(USE_BAKER_READ_BARRIER)
      READ_BARRIER_SLOW x3, w3, x0, MIRROR_OBJECT_CLASS_OFFSET
      READ_BARRIER_SLOW x3, w3, x3, MIRROR_CLASS_COMPONENT_TYPE_OFFSET
-@@ -1035,6 +1039,7 @@ ENTRY art_quick_aput_obj
+@@ -1013,6 +1017,7 @@ ENTRY art_quick_aput_obj
  #endif  // USE_READ_BARRIER
      ldr w3, [x0, #MIRROR_OBJECT_CLASS_OFFSET]          // Heap reference = 32b; zero-extends to x3.
      UNPOISON_HEAP_REF w3
@@ -865,7 +858,7 @@ index 1302b5b..c5f7770 100644
      ldr w3, [x3, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]  // Heap reference = 32b; zero-extends to x3.
      UNPOISON_HEAP_REF w3
      ldr w4, [x2, #MIRROR_OBJECT_CLASS_OFFSET]          // Heap reference = 32b; zero-extends to x4.
-@@ -1047,7 +1052,7 @@ ENTRY art_quick_aput_obj
+@@ -1025,7 +1030,7 @@ ENTRY art_quick_aput_obj
      POISON_HEAP_REF w2
      str w2, [x3, x1, lsl #2]                           // Heap reference = 32b.
      ldr x3, [xSELF, #THREAD_CARD_TABLE_OFFSET]
@@ -874,7 +867,7 @@ index 1302b5b..c5f7770 100644
      strb w3, [x3, x0]
      ret
  
-@@ -1078,7 +1083,7 @@ ENTRY art_quick_aput_obj
+@@ -1056,7 +1061,7 @@ ENTRY art_quick_aput_obj
      POISON_HEAP_REF w2
      str w2, [x3, x1, lsl #2]                           // Heap reference = 32b.
      ldr x3, [xSELF, #THREAD_CARD_TABLE_OFFSET]
@@ -883,7 +876,7 @@ index 1302b5b..c5f7770 100644
      strb w3, [x3, x0]
      ret
  
-@@ -1279,6 +1284,7 @@ ENTRY \c_name
+@@ -1254,6 +1259,7 @@ ENTRY \c_name
      ldr    x4, [xSELF, #THREAD_LOCAL_ALLOC_STACK_END_OFFSET]
      cmp    x3, x4
      bhs    .Lslow_path\c_name
@@ -891,7 +884,7 @@ index 1302b5b..c5f7770 100644
      ldr    w3, [x0, #MIRROR_CLASS_OBJECT_SIZE_ALLOC_FAST_PATH_OFFSET]  // Load the object size (x3)
      cmp    x3, #ROSALLOC_MAX_THREAD_LOCAL_BRACKET_SIZE        // Check if the size is for a thread
                                                                // local allocation.
-@@ -1377,6 +1383,7 @@ ART_QUICK_ALLOC_OBJECT_ROSALLOC art_quick_alloc_object_initialized_rosalloc, \
+@@ -1352,6 +1358,7 @@ ART_QUICK_ALLOC_OBJECT_ROSALLOC art_quick_alloc_object_initialized_rosalloc, \
  .macro ALLOC_OBJECT_TLAB_FAST_PATH_RESOLVED slowPathLabel isInitialized
      ldr    x4, [xSELF, #THREAD_LOCAL_POS_OFFSET]
      ldr    x5, [xSELF, #THREAD_LOCAL_END_OFFSET]
@@ -899,7 +892,7 @@ index 1302b5b..c5f7770 100644
      ldr    w7, [x0, #MIRROR_CLASS_OBJECT_SIZE_ALLOC_FAST_PATH_OFFSET]  // Load the object size (x7).
      add    x6, x4, x7                                         // Add object size to tlab pos.
      cmp    x6, x5                                             // Check if it fits, overflow works
-@@ -1500,8 +1507,10 @@ END \name
+@@ -1475,8 +1482,10 @@ END \name
  .macro COMPUTE_ARRAY_SIZE_UNKNOWN \
          xClass, wClass, xCount, wCount, xTemp0, wTemp0, xTemp1, wTemp1, xTemp2, wTemp2
      // Array classes are never finalizable or uninitialized, no need to check.
@@ -910,7 +903,7 @@ index 1302b5b..c5f7770 100644
      ldr    \wTemp0, [\xTemp0, #MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET]
      lsr    \xTemp0, \xTemp0, #PRIMITIVE_TYPE_SIZE_SHIFT_SHIFT // Component size shift is in high 16
                                                                // bits.
-@@ -1934,6 +1943,7 @@ END art_quick_deoptimize_from_compiled_code
+@@ -1887,6 +1896,7 @@ END art_quick_deoptimize_from_compiled_code
       *    w2:   Starting offset in string data
       */
  ENTRY art_quick_indexof
@@ -918,7 +911,7 @@ index 1302b5b..c5f7770 100644
  #if (STRING_COMPRESSION_FEATURE)
      ldr   w4, [x0, #MIRROR_STRING_COUNT_OFFSET]
  #else
-@@ -2072,6 +2082,7 @@ ENTRY \name
+@@ -2025,6 +2035,7 @@ ENTRY \name
      // Reference is null, no work to do at all.
      cbz \wreg, .Lret_rb_\name
      // Use wIP0 as temp and check the mark bit of the reference. wIP0 is not used by the compiler.
@@ -926,7 +919,7 @@ index 1302b5b..c5f7770 100644
      ldr   wIP0, [\xreg, #MIRROR_OBJECT_LOCK_WORD_OFFSET]
      tbz   wIP0, #LOCK_WORD_MARK_BIT_SHIFT, .Lnot_marked_rb_\name
  .Lret_rb_\name:
-@@ -2388,6 +2399,7 @@ ENTRY_ALIGNED art_quick_read_barrier_mark_introspection, 512
+@@ -2341,6 +2352,7 @@ ENTRY_ALIGNED art_quick_read_barrier_mark_introspection, 512
      // If reference is null, just return it in the right register.
      cbz   wIP0, .Lmark_introspection_return
      // Use wIP1 as temp and check the mark bit of the reference.
@@ -934,8 +927,43 @@ index 1302b5b..c5f7770 100644
      ldr   wIP1, [xIP0, #MIRROR_OBJECT_LOCK_WORD_OFFSET]
      tbz   wIP1, #LOCK_WORD_MARK_BIT_SHIFT, .Lmark_introspection_unmarked
  .Lmark_introspection_return:
+diff --git a/art/runtime/art_method-inl.h b/art/runtime/art_method-inl.h
+index d87040a..ef0fb99 100644
+--- a/art/runtime/art_method-inl.h
++++ b/art/runtime/art_method-inl.h
+@@ -148,18 +148,14 @@ constexpr size_t NumberOfVRegs() {
+   return sum;
+ }
+ 
+-template <char... ArgType>
+-inline ALWAYS_INLINE void FillVRegs([[maybe_unused]] uint32_t* vregs,
+-                                    [[maybe_unused]] typename ShortyTraits<ArgType>::Type... args)
+-    REQUIRES_SHARED(Locks::mutator_lock_) {}
+-
+ template <char FirstArgType, char... ArgType>
+ inline ALWAYS_INLINE void FillVRegs(uint32_t* vregs,
+                                     typename ShortyTraits<FirstArgType>::Type first_arg,
+                                     typename ShortyTraits<ArgType>::Type... args)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   ShortyTraits<FirstArgType>::Set(vregs, first_arg);
+-  FillVRegs<ArgType...>(vregs + ShortyTraits<FirstArgType>::kVRegCount, args...);
++  if constexpr (sizeof...(args) > 0)
++    FillVRegs<ArgType...>(vregs + ShortyTraits<FirstArgType>::kVRegCount, args...);
+ }
+ 
+ template <char... ArgType>
+@@ -167,7 +163,8 @@ inline ALWAYS_INLINE auto MaterializeVRegs(typename ShortyTraits<ArgType>::Type.
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   constexpr size_t kNumVRegs = NumberOfVRegs<ArgType...>();
+   std::array<uint32_t, kNumVRegs> vregs;
+-  FillVRegs<ArgType...>(vregs.data(), args...);
++  if constexpr (sizeof...(args) > 0)
++    FillVRegs<ArgType...>(vregs.data(), args...);
+   return vregs;
+ }
+ 
 diff --git a/art/runtime/art_method.cc b/art/runtime/art_method.cc
-index a03df5c..0759511 100644
+index dac2c08..52903a3 100644
 --- a/art/runtime/art_method.cc
 +++ b/art/runtime/art_method.cc
 @@ -15,6 +15,7 @@
@@ -1072,7 +1100,7 @@ index 32c709c..ba83f4b 100644
    // A class may be accessing another class' fields when it doesn't have access, as access has been
    // given by inheritance.
 diff --git a/art/runtime/entrypoints/quick/quick_field_entrypoints.cc b/art/runtime/entrypoints/quick/quick_field_entrypoints.cc
-index 1666e7d..f9fbd67 100644
+index 39b21ea..a1098d0 100644
 --- a/art/runtime/entrypoints/quick/quick_field_entrypoints.cc
 +++ b/art/runtime/entrypoints/quick/quick_field_entrypoints.cc
 @@ -28,6 +28,10 @@
@@ -1152,7 +1180,7 @@ index 1666e7d..f9fbd67 100644
    return artSetBooleanInstanceFromCode(field_idx, obj, new_value, referrer, self);
  }
  
-@@ -422,6 +435,7 @@ extern "C" int artSet16InstanceFromCode(uint32_t field_idx,
+@@ -422,10 +435,12 @@ extern "C" int artSet16InstanceFromCode(uint32_t field_idx,
                                          ArtMethod* referrer,
                                          Thread* self)
      REQUIRES_SHARED(Locks::mutator_lock_) {
@@ -1160,18 +1188,15 @@ index 1666e7d..f9fbd67 100644
    return artSetCharInstanceFromCode(field_idx, obj, new_value, referrer, self);
  }
  
-@@ -436,6 +450,7 @@ extern "C" int artSet16InstanceFromCode(uint32_t field_idx,
- // an object that is referenced by a field of a gray object.
- extern "C" mirror::Object* artReadBarrierMark(mirror::Object* obj)
-     REQUIRES_SHARED(Locks::mutator_lock_) {
+ extern "C" mirror::Object* artReadBarrierMark(mirror::Object* obj) {
 +  obj = FromManaged(obj);
    DCHECK(gUseReadBarrier);
    return ReadBarrier::Mark(obj);
  }
-@@ -447,6 +462,7 @@ extern "C" mirror::Object* artReadBarrierSlow([[maybe_unused]] mirror::Object* r
+@@ -433,6 +448,7 @@ extern "C" mirror::Object* artReadBarrierMark(mirror::Object* obj) {
+ extern "C" mirror::Object* artReadBarrierSlow([[maybe_unused]] mirror::Object* ref,
                                                mirror::Object* obj,
-                                               uint32_t offset)
-     REQUIRES_SHARED(Locks::mutator_lock_) {
+                                               uint32_t offset) {
 +  obj = FromManaged(obj);
    // Used only in connection with non-volatile loads.
    DCHECK(gUseReadBarrier);
@@ -1189,13 +1214,13 @@ index b87d815..3ff59a3 100644
    bool success = FillArrayData(array, payload);
    return success ? 0 : -1;
 diff --git a/art/runtime/entrypoints/quick/quick_jni_entrypoints.cc b/art/runtime/entrypoints/quick/quick_jni_entrypoints.cc
-index 1359fef..58dc38c 100644
+index 3c1dbff..79dc42d 100644
 --- a/art/runtime/entrypoints/quick/quick_jni_entrypoints.cc
 +++ b/art/runtime/entrypoints/quick/quick_jni_entrypoints.cc
-@@ -87,6 +87,7 @@ __attribute__((no_sanitize("memtag")))  // TODO(b/305919664)
+@@ -89,6 +89,7 @@ __attribute__((no_sanitize("memtag")))  // TODO(b/305919664)
  extern "C" void
  artJniUnlockObject(mirror::Object* locked, Thread* self) NO_THREAD_SAFETY_ANALYSIS
-     REQUIRES(!Roles::uninterruptible_) REQUIRES_SHARED(Locks::mutator_lock_) {
+     REQUIRES(!Roles::uninterruptible_) {
 +  locked = FromManaged(locked);
    // Note: No thread suspension is allowed for successful unlocking, otherwise plain
    // `mirror::Object*` return value saved by the assembly stub would need to be updated.
@@ -1221,10 +1246,10 @@ index 402f8f6..f6be8a1 100644
    if (UNLIKELY(obj == nullptr)) {
      ThrowNullPointerException("Null reference used for synchronization (monitor-exit)");
 diff --git a/art/runtime/entrypoints/quick/quick_thread_entrypoints.cc b/art/runtime/entrypoints/quick/quick_thread_entrypoints.cc
-index e3511c8..597cab6 100644
+index 53e14d0..5c8be4a 100644
 --- a/art/runtime/entrypoints/quick/quick_thread_entrypoints.cc
 +++ b/art/runtime/entrypoints/quick/quick_thread_entrypoints.cc
-@@ -19,6 +19,7 @@
+@@ -18,6 +18,7 @@
  #include "jit/jit.h"
  #include "runtime.h"
  #include "thread-inl.h"
@@ -1232,60 +1257,60 @@ index e3511c8..597cab6 100644
  
  namespace art HIDDEN {
  
-@@ -34,6 +35,9 @@ extern "C" Context* artDeoptimizeIfNeeded(Thread* self, uintptr_t result, bool i
+@@ -32,6 +33,9 @@ extern "C" void artDeoptimizeIfNeeded(Thread* self, uintptr_t result, bool is_re
    DeoptimizationMethodType type = instr->GetDeoptimizationMethodType(*sp);
    JValue jvalue;
    jvalue.SetJ(result);
 +  if (is_ref) {
 +    jvalue.SetL(FromManaged(jvalue.GetL()));
 +  }
-   std::unique_ptr<Context> context = instr->DeoptimizeIfNeeded(self, sp, type, jvalue, is_ref);
-   return context.release();
+   instr->DeoptimizeIfNeeded(self, sp, type, jvalue, is_ref);
  }
+ 
 diff --git a/art/runtime/entrypoints/quick/quick_throw_entrypoints.cc b/art/runtime/entrypoints/quick/quick_throw_entrypoints.cc
-index a3ac287..641397f 100644
+index 781f3e5..4c266a6 100644
 --- a/art/runtime/entrypoints/quick/quick_throw_entrypoints.cc
 +++ b/art/runtime/entrypoints/quick/quick_throw_entrypoints.cc
-@@ -50,6 +50,7 @@ extern "C" Context* artInvokeObsoleteMethod(ArtMethod* method, Thread* self)
+@@ -45,6 +45,7 @@ extern "C" NO_RETURN uint64_t artInvokeObsoleteMethod(ArtMethod* method, Thread*
  // Called by generated code to throw an exception.
- extern "C" Context* artDeliverExceptionFromCode(mirror::Throwable* exception, Thread* self)
+ extern "C" NO_RETURN void artDeliverExceptionFromCode(mirror::Throwable* exception, Thread* self)
      REQUIRES_SHARED(Locks::mutator_lock_) {
 +  exception = FromManaged(exception);
    /*
     * exception may be null, in which case this routine should
     * throw NPE.  NOTE: this is a convenience for generated code,
-@@ -136,6 +137,8 @@ extern "C" Context* artThrowClassCastException(mirror::Class* dest_type,
-                                                mirror::Class* src_type,
-                                                Thread* self)
+@@ -114,6 +115,8 @@ extern "C" NO_RETURN void artThrowClassCastException(mirror::Class* dest_type,
+                                                      mirror::Class* src_type,
+                                                      Thread* self)
      REQUIRES_SHARED(Locks::mutator_lock_) {
 +  dest_type = FromManaged(dest_type);
 +  src_type = FromManaged(src_type);
    ScopedQuickEntrypointChecks sqec(self);
    if (dest_type == nullptr) {
      // Find the target class for check cast using the bitstring check (dest_type == null).
-@@ -168,6 +171,8 @@ extern "C" Context* artThrowClassCastExceptionForObject(mirror::Object* obj,
-                                                         mirror::Class* dest_type,
-                                                         Thread* self)
+@@ -144,6 +147,8 @@ extern "C" NO_RETURN void artThrowClassCastExceptionForObject(mirror::Object* ob
+                                                               mirror::Class* dest_type,
+                                                               Thread* self)
      REQUIRES_SHARED(Locks::mutator_lock_) {
 +  obj = FromManaged(obj);
 +  dest_type = FromManaged(dest_type);
    DCHECK(obj != nullptr);
-   return artThrowClassCastException(dest_type, obj->GetClass(), self);
+   artThrowClassCastException(dest_type, obj->GetClass(), self);
  }
-@@ -176,6 +181,8 @@ extern "C" Context* artThrowArrayStoreException(mirror::Object* array,
-                                                 mirror::Object* value,
-                                                 Thread* self)
+@@ -151,6 +156,8 @@ extern "C" NO_RETURN void artThrowClassCastExceptionForObject(mirror::Object* ob
+ extern "C" NO_RETURN void artThrowArrayStoreException(mirror::Object* array, mirror::Object* value,
+                                                       Thread* self)
      REQUIRES_SHARED(Locks::mutator_lock_) {
 +  array = FromManaged(array);
 +  value = FromManaged(value);
    ScopedQuickEntrypointChecks sqec(self);
    ThrowArrayStoreException(value->GetClass(), array->GetClass());
-   std::unique_ptr<Context> context = self->QuickDeliverException();
+   self->QuickDeliverException();
 diff --git a/art/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc b/art/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc
-index 6c817d5..6a2fc67 100644
+index b53339a..1d8441e 100644
 --- a/art/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc
 +++ b/art/runtime/entrypoints/quick/quick_trampoline_entrypoints.cc
-@@ -898,6 +898,7 @@ void BuildQuickArgumentVisitor::Visit() {
+@@ -831,6 +831,7 @@ void BuildQuickArgumentVisitor::Visit() {
  extern "C" uint64_t artQuickProxyInvokeHandler(
      ArtMethod* proxy_method, mirror::Object* receiver, Thread* self, ArtMethod** sp)
      REQUIRES_SHARED(Locks::mutator_lock_) {
@@ -1293,7 +1318,7 @@ index 6c817d5..6a2fc67 100644
    DCHECK(proxy_method->IsProxyMethod()) << proxy_method->PrettyMethod();
    DCHECK(receiver->GetClass()->IsProxyClass()) << proxy_method->PrettyMethod();
    // Ensure we don't get thread suspension until the object arguments are safely in jobjects.
-@@ -1202,6 +1203,7 @@ static void DumpB74410240DebugData(ArtMethod** sp) REQUIRES_SHARED(Locks::mutato
+@@ -1135,6 +1136,7 @@ static void DumpB74410240DebugData(ArtMethod** sp) REQUIRES_SHARED(Locks::mutato
  extern "C" const void* artQuickResolutionTrampoline(
      ArtMethod* called, mirror::Object* receiver, Thread* self, ArtMethod** sp)
      REQUIRES_SHARED(Locks::mutator_lock_) {
@@ -1301,7 +1326,7 @@ index 6c817d5..6a2fc67 100644
    // The resolution trampoline stashes the resolved method into the callee-save frame to transport
    // it. Thus, when exiting, the stack cannot be verified (as the resolved method most likely
    // does not have the same stack layout as the callee-save method).
-@@ -2244,12 +2246,14 @@ EXPLICIT_INVOKE_COMMON_TEMPLATE_DECL(kSuper);
+@@ -2178,12 +2180,14 @@ EXPLICIT_INVOKE_COMMON_TEMPLATE_DECL(kSuper);
  extern "C" TwoWordReturn artInvokeInterfaceTrampolineWithAccessCheck(
      uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
      REQUIRES_SHARED(Locks::mutator_lock_) {
@@ -1316,7 +1341,7 @@ index 6c817d5..6a2fc67 100644
    return artInvokeCommon<kDirect>(method_idx, this_object, self, sp);
  }
  
-@@ -2264,12 +2268,14 @@ extern "C" TwoWordReturn artInvokeStaticTrampolineWithAccessCheck(
+@@ -2198,12 +2202,14 @@ extern "C" TwoWordReturn artInvokeStaticTrampolineWithAccessCheck(
  extern "C" TwoWordReturn artInvokeSuperTrampolineWithAccessCheck(
      uint32_t method_idx, mirror::Object* this_object, Thread* self, ArtMethod** sp)
      REQUIRES_SHARED(Locks::mutator_lock_) {
@@ -1331,7 +1356,7 @@ index 6c817d5..6a2fc67 100644
    return artInvokeCommon<kVirtual>(method_idx, this_object, self, sp);
  }
  
-@@ -2280,6 +2286,7 @@ extern "C" TwoWordReturn artInvokeInterfaceTrampoline(ArtMethod* interface_metho
+@@ -2214,6 +2220,7 @@ extern "C" TwoWordReturn artInvokeInterfaceTrampoline(ArtMethod* interface_metho
                                                        Thread* self,
                                                        ArtMethod** sp)
      REQUIRES_SHARED(Locks::mutator_lock_) {
@@ -1339,7 +1364,7 @@ index 6c817d5..6a2fc67 100644
    ScopedQuickEntrypointChecks sqec(self);
  
    Runtime* runtime = Runtime::Current();
-@@ -2397,6 +2404,7 @@ extern "C" TwoWordReturn artInvokeInterfaceTrampoline(ArtMethod* interface_metho
+@@ -2332,6 +2339,7 @@ extern "C" TwoWordReturn artInvokeInterfaceTrampoline(ArtMethod* interface_metho
  // Returns uint64_t representing raw bits from JValue.
  extern "C" uint64_t artInvokePolymorphic(mirror::Object* raw_receiver, Thread* self, ArtMethod** sp)
      REQUIRES_SHARED(Locks::mutator_lock_) {
@@ -1347,28 +1372,20 @@ index 6c817d5..6a2fc67 100644
    ScopedQuickEntrypointChecks sqec(self);
    DCHECK(raw_receiver != nullptr);
    DCHECK_EQ(*sp, Runtime::Current()->GetCalleeSaveMethod(CalleeSaveType::kSaveRefsAndArgs));
-@@ -2522,6 +2530,7 @@ extern "C" uint64_t artInvokePolymorphicWithHiddenReceiver(mirror::Object* raw_r
-                                                            Thread* self,
-                                                            ArtMethod** sp)
-     REQUIRES_SHARED(Locks::mutator_lock_) {
-+  raw_receiver = FromManaged(raw_receiver);
-   ScopedQuickEntrypointChecks sqec(self);
-   DCHECK(raw_receiver != nullptr);
-   DCHECK(raw_receiver->InstanceOf(WellKnownClasses::java_lang_invoke_MethodHandle.Get()));
 diff --git a/art/runtime/fault_handler.cc b/art/runtime/fault_handler.cc
-index 881dbad..5694940 100644
+index 635de2a..cf80dbd 100644
 --- a/art/runtime/fault_handler.cc
 +++ b/art/runtime/fault_handler.cc
-@@ -244,7 +244,7 @@ inline void FaultManager::CheckForUnrecognizedImplicitSuspendCheckInBootImage(
+@@ -249,7 +249,7 @@ inline void FaultManager::CheckForUnrecognizedImplicitSuspendCheckInBootImage(
      siginfo_t* siginfo, void* context) {
-   CHECK_EQ(kRuntimeQuickCodeISA, InstructionSet::kArm64);
+   CHECK_EQ(kRuntimeISA, InstructionSet::kArm64);
    uintptr_t fault_pc = GetFaultPc(siginfo, context);
 -  if (fault_pc == 0u || !IsUint<32>(fault_pc) || !IsAligned<4u>(fault_pc)) {
 +  if (fault_pc == 0u || !IsUint<32>(fault_pc ^ kHeapBase) || !IsAligned<4u>(fault_pc)) {
      return;
    }
    Runtime* runtime = Runtime::Current();
-@@ -253,8 +253,8 @@ inline void FaultManager::CheckForUnrecognizedImplicitSuspendCheckInBootImage(
+@@ -258,8 +258,8 @@ inline void FaultManager::CheckForUnrecognizedImplicitSuspendCheckInBootImage(
    }
    gc::Heap* heap = runtime->GetHeap();
    if (heap == nullptr ||
@@ -1379,30 +1396,8 @@ index 881dbad..5694940 100644
        reinterpret_cast<uint32_t*>(fault_pc)[0] != /*LDR x21. [x21]*/ 0xf94002b5u) {
      return;
    }
-diff --git a/art/runtime/gc/collector/garbage_collector.cc b/art/runtime/gc/collector/garbage_collector.cc
-index 798300f..bb0d3d9 100644
---- a/art/runtime/gc/collector/garbage_collector.cc
-+++ b/art/runtime/gc/collector/garbage_collector.cc
-@@ -323,7 +323,7 @@ void GarbageCollector::SweepArray(accounting::ObjectStack* allocations,
-     StackReference<mirror::Object>* out = objects;
-     for (size_t i = 0; i < count; ++i) {
-       mirror::Object* const obj = objects[i].AsMirrorPtr();
--      if (kUseThreadLocalAllocationStack && obj == nullptr) {
-+      if (obj == nullptr) {
-         continue;
-       }
-       if (space->HasAddress(obj)) {
-@@ -372,7 +372,7 @@ void GarbageCollector::SweepArray(accounting::ObjectStack* allocations,
-     for (size_t i = 0; i < count; ++i) {
-       mirror::Object* const obj = objects[i].AsMirrorPtr();
-       // Handle large objects.
--      if (kUseThreadLocalAllocationStack && obj == nullptr) {
-+      if (obj == nullptr) {
-         continue;
-       }
-       if (!large_mark_objects->Test(obj)) {
 diff --git a/art/runtime/gc/heap.cc b/art/runtime/gc/heap.cc
-index 7ea675d..b9d76af 100644
+index 07340bd..88ffcb2 100644
 --- a/art/runtime/gc/heap.cc
 +++ b/art/runtime/gc/heap.cc
 @@ -188,7 +188,7 @@ static constexpr double kMinFreedHeapAfterGcForAlloc = 0.05;
@@ -1414,15 +1409,15 @@ index 7ea675d..b9d76af 100644
  // Dump the rosalloc stats on SIGQUIT.
  static constexpr bool kDumpRosAllocStatsOnSigQuit = false;
  
-@@ -205,7 +205,7 @@ static constexpr size_t kPostForkMaxHeapDurationMS = 2000;
- // 32 MB (0x2000000) is picked to ensure it is aligned to the largest supported PMD
+@@ -206,7 +206,7 @@ static constexpr size_t kPostForkMaxHeapDurationMS = 2000;
+ // The value is picked to ensure it is aligned to the largest supported PMD
  // size, which is 32mb with a 16k page size on AArch64.
  uint8_t* const Heap::kPreferredAllocSpaceBegin = reinterpret_cast<uint8_t*>(([]() constexpr {
--  constexpr size_t kBegin = 32 * MB;
-+  constexpr size_t kBegin = kHeapBase + 32 * MB;
+-  constexpr size_t kBegin = 320 * MB - Heap::kDefaultNonMovingSpaceCapacity;
++  constexpr size_t kBegin = kHeapBase + 320 * MB - Heap::kDefaultNonMovingSpaceCapacity;
    constexpr int kMaxPMDSize = (kMaxPageSize / sizeof(uint64_t)) * kMaxPageSize;
    static_assert(IsAligned<kMaxPMDSize>(kBegin),
-                 "Moving-space's begin should be aligned to the maximum supported PMD size.");
+                 "kPreferredAllocSpaceBegin should be aligned to the maximum "
 @@ -728,7 +728,7 @@ Heap::Heap(size_t initial_size,
    // Start at 4 KB, we can be sure there are no spaces mapped this low since the address range is
    // reserved by the kernel.
@@ -1432,7 +1427,7 @@ index 7ea675d..b9d76af 100644
                                                    4 * GB - kMinHeapAddress));
    CHECK(card_table_.get() != nullptr) << "Failed to create card table";
    if (foreground_collector_type_ == kCollectorTypeCC && kUseTableLookupReadBarrier) {
-@@ -2675,7 +2675,9 @@ void Heap::MarkAllocStack(accounting::ContinuousSpaceBitmap* bitmap1,
+@@ -2660,7 +2660,9 @@ void Heap::MarkAllocStack(accounting::ContinuousSpaceBitmap* bitmap1,
    const auto* limit = stack->End();
    for (auto* it = stack->Begin(); it != limit; ++it) {
      const mirror::Object* obj = it->AsMirrorPtr();
@@ -1444,10 +1439,10 @@ index 7ea675d..b9d76af 100644
          bitmap1->Set(obj);
        } else if (bitmap2->HasAddress(obj)) {
 diff --git a/art/runtime/gc/heap.h b/art/runtime/gc/heap.h
-index 20a74a4..b72d405 100644
+index c51fcc5..f84b7f0 100644
 --- a/art/runtime/gc/heap.h
 +++ b/art/runtime/gc/heap.h
-@@ -738,7 +738,7 @@ class Heap {
+@@ -737,7 +737,7 @@ class Heap {
  
    // Check if a pointer points to a boot image.
    bool IsBootImageAddress(const void* p) const {
@@ -1457,19 +1452,10 @@ index 20a74a4..b72d405 100644
  
    space::DlMallocSpace* GetDlMallocSpace() const {
 diff --git a/art/runtime/gc/space/image_space.cc b/art/runtime/gc/space/image_space.cc
-index 18f4c42..692c644 100644
+index 4333d08..29bf15d 100644
 --- a/art/runtime/gc/space/image_space.cc
 +++ b/art/runtime/gc/space/image_space.cc
-@@ -565,7 +565,7 @@ class ImageSpace::Loader {
-         REQUIRES(!Locks::mutator_lock_) {
-     TimingLogger logger(__PRETTY_FUNCTION__, /*precise=*/ true, VLOG_IS_ON(image));
- 
--    if (gPageSize != kMinPageSize) {
-+    if (gPageSize != kElfSegmentAlignment) {
-       *error_msg = "Loading app image is only supported on devices with 4K page size";
-       return nullptr;
-     }
-@@ -1258,8 +1258,8 @@ class ImageSpace::Loader {
+@@ -1256,8 +1256,8 @@ class ImageSpace::Loader {
      // Where the app image objects are mapped to.
      uint8_t* objects_location = target_base + objects_section.Offset();
      TimingLogger logger(__FUNCTION__, true, false);
@@ -1480,7 +1466,7 @@ index 18f4c42..692c644 100644
                                 boot_image_size);
      // Metadata is everything after the objects section, use exclusion to be safe.
      RelocationRange app_image_metadata(
-@@ -2311,7 +2311,7 @@ class ImageSpace::BootImageLoader {
+@@ -2297,7 +2297,7 @@ class ImageSpace::BootImageLoader {
  
      // Reserve address space. If relocating, choose a random address for ALSR.
      uint8_t* addr = reinterpret_cast<uint8_t*>(
@@ -1489,15 +1475,6 @@ index 18f4c42..692c644 100644
      MemMap image_reservation =
          ReserveBootImageMemory(addr, image_reservation_size + extra_reservation_size, error_msg);
      if (!image_reservation.IsValid()) {
-@@ -3249,7 +3249,7 @@ bool ImageSpace::BootImageLoader::LoadFromSystem(
-     /*out*/std::string* error_msg) {
-   TimingLogger logger(__PRETTY_FUNCTION__, /*precise=*/ true, VLOG_IS_ON(image));
- 
--  if (gPageSize != kMinPageSize) {
-+  if (gPageSize != kElfSegmentAlignment) {
-     *error_msg = "Loading boot image is only supported on devices with 4K page size";
-     return false;
-   }
 diff --git a/art/runtime/gc/space/space.cc b/art/runtime/gc/space/space.cc
 index 5fc09b8..7d7ee0a 100644
 --- a/art/runtime/gc/space/space.cc
@@ -1517,10 +1494,10 @@ index 5fc09b8..7d7ee0a 100644
  }
  
 diff --git a/art/runtime/instrumentation.cc b/art/runtime/instrumentation.cc
-index ce740da..0328038 100644
+index 46ef653..bc0a39b 100644
 --- a/art/runtime/instrumentation.cc
 +++ b/art/runtime/instrumentation.cc
-@@ -1693,6 +1693,9 @@ JValue Instrumentation::GetReturnValue(ArtMethod* method,
+@@ -1666,6 +1666,9 @@ JValue Instrumentation::GetReturnValue(ArtMethod* method,
      return_value.SetJ(*fpr_result);
    } else {
      return_value.SetJ(*gpr_result);
@@ -1531,7 +1508,7 @@ index ce740da..0328038 100644
    return return_value;
  }
 diff --git a/art/runtime/interpreter/interpreter.cc b/art/runtime/interpreter/interpreter.cc
-index 2665d00..ed0f797 100644
+index fb6f36d..d149a80 100644
 --- a/art/runtime/interpreter/interpreter.cc
 +++ b/art/runtime/interpreter/interpreter.cc
 @@ -40,7 +40,7 @@ namespace interpreter {
@@ -1609,10 +1586,10 @@ index cfc012b..5eda9ad 100644
     b $helper
  2:
 diff --git a/art/runtime/interpreter/mterp/arm64ng/main.S b/art/runtime/interpreter/mterp/arm64ng/main.S
-index 995ff86..38a1f9f 100644
+index 602273f..617411c 100644
 --- a/art/runtime/interpreter/mterp/arm64ng/main.S
 +++ b/art/runtime/interpreter/mterp/arm64ng/main.S
-@@ -1573,6 +1573,7 @@ OAT_ENTRY ExecuteNterpWithClinitImpl
+@@ -1612,6 +1612,7 @@ OAT_ENTRY ExecuteNterpWithClinitImpl
      // on art_quick_resolution_trampoline to always have a suspend point before
      // calling back here.
      ldr wip, [x0, #ART_METHOD_DECLARING_CLASS_OFFSET]
@@ -1772,10 +1749,10 @@ index ade39d5..1a502c8 100644
     .if $wide
     $volatile_store    x26, [x1]
 diff --git a/art/runtime/interpreter/mterp/nterp.cc b/art/runtime/interpreter/mterp/nterp.cc
-index b929444..dfcd320 100644
+index b2591d8..ca680b8 100644
 --- a/art/runtime/interpreter/mterp/nterp.cc
 +++ b/art/runtime/interpreter/mterp/nterp.cc
-@@ -658,7 +658,7 @@ static mirror::Object* DoFilledNewArray(Thread* self,
+@@ -661,7 +661,7 @@ static mirror::Object* DoFilledNewArray(Thread* self,
        new_array->AsIntArray()->SetWithoutChecks</* kTransactionActive= */ false>(i, regs[src_reg]);
      } else {
        new_array->AsObjectArray<mirror::Object>()->SetWithoutChecks</* kTransactionActive= */ false>(
@@ -1785,10 +1762,10 @@ index b929444..dfcd320 100644
    }
    return new_array.Ptr();
 diff --git a/art/runtime/interpreter/unstarted_runtime.cc b/art/runtime/interpreter/unstarted_runtime.cc
-index 9149f3a..a7b7fab 100644
+index 43e0692..7d8bb84 100644
 --- a/art/runtime/interpreter/unstarted_runtime.cc
 +++ b/art/runtime/interpreter/unstarted_runtime.cc
-@@ -2076,7 +2076,7 @@ void UnstartedRuntime::UnstartedJNIStringFillBytesLatin1(Thread* self,
+@@ -2030,7 +2030,7 @@ void UnstartedRuntime::UnstartedJNIStringFillBytesLatin1(Thread* self,
    Handle<mirror::String> h_receiver(hs.NewHandle(
        reinterpret_cast<mirror::String*>(receiver)->AsString()));
    Handle<mirror::ByteArray> h_buffer(hs.NewHandle(
@@ -1797,7 +1774,7 @@ index 9149f3a..a7b7fab 100644
    int32_t index = static_cast<int32_t>(args[1]);
    h_receiver->FillBytesLatin1(h_buffer, index);
  }
-@@ -2090,7 +2090,7 @@ void UnstartedRuntime::UnstartedJNIStringFillBytesUTF16(Thread* self,
+@@ -2044,7 +2044,7 @@ void UnstartedRuntime::UnstartedJNIStringFillBytesUTF16(Thread* self,
    Handle<mirror::String> h_receiver(hs.NewHandle(
        reinterpret_cast<mirror::String*>(receiver)->AsString()));
    Handle<mirror::ByteArray> h_buffer(hs.NewHandle(
@@ -1806,7 +1783,7 @@ index 9149f3a..a7b7fab 100644
    int32_t index = static_cast<int32_t>(args[1]);
    h_receiver->FillBytesUTF16(h_buffer, index);
  }
-@@ -2109,8 +2109,8 @@ void UnstartedRuntime::UnstartedJNIArrayCreateMultiArray(Thread* self,
+@@ -2063,8 +2063,8 @@ void UnstartedRuntime::UnstartedJNIArrayCreateMultiArray(Thread* self,
                                                           uint32_t* args,
                                                           JValue* result) {
    StackHandleScope<2> hs(self);
@@ -1817,7 +1794,7 @@ index 9149f3a..a7b7fab 100644
    result->SetL(mirror::Array::CreateMultiArray(self, h_class, h_dimensions));
  }
  
-@@ -2124,7 +2124,7 @@ void UnstartedRuntime::UnstartedJNIArrayCreateObjectArray(Thread* self,
+@@ -2078,7 +2078,7 @@ void UnstartedRuntime::UnstartedJNIArrayCreateObjectArray(Thread* self,
      ThrowNegativeArraySizeException(length);
      return;
    }
@@ -1827,7 +1804,7 @@ index 9149f3a..a7b7fab 100644
    ClassLinker* class_linker = runtime->GetClassLinker();
    ObjPtr<mirror::Class> array_class = class_linker->FindArrayClass(self, element_class);
 diff --git a/art/runtime/jit/jit.cc b/art/runtime/jit/jit.cc
-index a399caf..9e80909 100644
+index 4d395c8..9fcc3f5 100644
 --- a/art/runtime/jit/jit.cc
 +++ b/art/runtime/jit/jit.cc
 @@ -15,6 +15,7 @@
@@ -1838,7 +1815,7 @@ index a399caf..9e80909 100644
  
  #include <dlfcn.h>
  #include <sys/resource.h>
-@@ -498,6 +499,9 @@ bool Jit::MaybeDoOnStackReplacement(Thread* thread,
+@@ -494,6 +495,9 @@ bool Jit::MaybeDoOnStackReplacement(Thread* thread,
                            result,
                            method->GetShorty(),
                            thread);
@@ -1849,7 +1826,7 @@ index a399caf..9e80909 100644
      if (UNLIKELY(thread->GetException() == Thread::GetDeoptimizationException())) {
        thread->DeoptimizeWithDeoptimizationException(result);
 diff --git a/art/runtime/jit/small_pattern_matcher.cc b/art/runtime/jit/small_pattern_matcher.cc
-index 1fc320f..0211100 100644
+index 5dd116c..4aa1aa7 100644
 --- a/art/runtime/jit/small_pattern_matcher.cc
 +++ b/art/runtime/jit/small_pattern_matcher.cc
 @@ -17,6 +17,7 @@
@@ -1960,7 +1937,7 @@ index b717b1f..79dd7f7 100644
  
    static LockWord FromHashCode(uint32_t hash_code, uint32_t gc_state) {
 diff --git a/art/runtime/method_handles.cc b/art/runtime/method_handles.cc
-index 161fa2c..8a900a9 100644
+index f2ac3c8..36068ee 100644
 --- a/art/runtime/method_handles.cc
 +++ b/art/runtime/method_handles.cc
 @@ -335,7 +335,7 @@ inline void CopyArgumentsFromCallerFrame(const ShadowFrame& caller_frame,
@@ -1999,14 +1976,14 @@ index b87bcb2..ef570a7 100644
        ReadBarrier::BarrierForRoot<mirror::ObjectArray<mirror::Object>, kReadBarrierOption>(
            &image_roots);
 diff --git a/art/runtime/oat/image.cc b/art/runtime/oat/image.cc
-index b62a4e0..ee80d54 100644
+index f69989b..c68a0c6 100644
 --- a/art/runtime/oat/image.cc
 +++ b/art/runtime/oat/image.cc
 @@ -35,7 +35,7 @@ namespace art HIDDEN {
  
  const uint8_t ImageHeader::kImageMagic[] = { 'a', 'r', 't', '\n' };
- // Revert dex cache change.
--const uint8_t ImageHeader::kImageVersion[] = { '1', '1', '8', '\0' };
+ // Last change: Add unsignedRemainder intrinsics.
+-const uint8_t ImageHeader::kImageVersion[] = { '1', '1', '1', '\0' };
 +const uint8_t ImageHeader::kImageVersion[] = { 'd', 'c', '1', '\0' };
  
  ImageHeader::ImageHeader(uint32_t image_reservation_size,
@@ -2021,18 +1998,18 @@ index b62a4e0..ee80d54 100644
  
  std::ostream& operator<<(std::ostream& os, const ImageSection& section) {
 diff --git a/art/runtime/oat/image.h b/art/runtime/oat/image.h
-index 104143a..11e5d96 100644
+index c21961d..ecceaa6 100644
 --- a/art/runtime/oat/image.h
 +++ b/art/runtime/oat/image.h
-@@ -20,6 +20,7 @@
+@@ -19,6 +19,7 @@
+ 
  #include <string.h>
  
- #include "base/file_utils.h"
 +#include "base/heap_base.h"
  #include "base/iteration_range.h"
  #include "base/macros.h"
  #include "base/os.h"
-@@ -159,7 +160,7 @@ class PACKED(8) ImageHeader {
+@@ -158,7 +159,7 @@ class PACKED(8) ImageHeader {
    }
  
    uint8_t* GetImageBegin() const {
@@ -2041,7 +2018,7 @@ index 104143a..11e5d96 100644
    }
  
    size_t GetImageSize() const {
-@@ -185,19 +186,19 @@ class PACKED(8) ImageHeader {
+@@ -184,19 +185,19 @@ class PACKED(8) ImageHeader {
    // The location that the oat file was expected to be when the image was created. The actual
    // oat file may be at a different location for application images.
    uint8_t* GetOatFileBegin() const {
@@ -2066,42 +2043,20 @@ index 104143a..11e5d96 100644
  
    EXPORT PointerSize GetPointerSize() const;
 diff --git a/art/runtime/oat/oat.h b/art/runtime/oat/oat.h
-index 2b5c21e..4a3ae01 100644
+index b850fe8..c693ca3 100644
 --- a/art/runtime/oat/oat.h
 +++ b/art/runtime/oat/oat.h
 @@ -45,7 +45,7 @@ class EXPORT PACKED(4) OatHeader {
   public:
    static constexpr std::array<uint8_t, 4> kOatMagic { { 'o', 'a', 't', '\n' } };
-   // Last oat version changed reason: reland "arm64: Store resolved MethodType-s in .bss."
--  static constexpr std::array<uint8_t, 4> kOatVersion{{'2', '5', '4', '\0'}};
+   // Last oat version changed reason: Implement `HLoadClass::LoadKind::kAppImageRelRo`.
+-  static constexpr std::array<uint8_t, 4> kOatVersion{{'2', '4', '4', '\0'}};
 +  static constexpr std::array<uint8_t, 4> kOatVersion{{'d', 'c', '1', '\0'}};
  
    static constexpr const char* kDex2OatCmdLineKey = "dex2oat-cmdline";
    static constexpr const char* kDebuggableKey = "debuggable";
-diff --git a/art/runtime/oat/oat_file_assistant.cc b/art/runtime/oat/oat_file_assistant.cc
-index 7ee65db..8239d2c 100644
---- a/art/runtime/oat/oat_file_assistant.cc
-+++ b/art/runtime/oat/oat_file_assistant.cc
-@@ -1108,7 +1108,7 @@ const OatFile* OatFileAssistant::OatFileInfo::GetFile() {
-     }
-     VLOG(oat) << "Loading " << filename_ << " with executable: " << executable;
- 
--    if (gPageSize != kMinPageSize) {
-+    if (gPageSize != kElfSegmentAlignment) {
-       LOG(WARNING) << "Loading odex files is only supported on devices with 4K page size";
-       return nullptr;
-     }
-@@ -1151,7 +1151,7 @@ bool OatFileAssistant::OatFileInfo::ShouldRecompileForFilter(CompilerFilter::Fil
-   const OatFile* file = GetFile();
-   DCHECK(file != nullptr);
- 
--  if (CompilerFilter::IsBetter(target, CompilerFilter::kVerify) && gPageSize != kMinPageSize) {
-+  if (CompilerFilter::IsBetter(target, CompilerFilter::kVerify) && gPageSize != kElfSegmentAlignment) {
-     // Prevent infinite recompilations during background dexopt on 16K page devices.
-     VLOG(oat) << "Adjusting target filter to 'verify' because loading odex files is only supported "
-                  "on devices with 4K page size";
 diff --git a/art/runtime/quick_exception_handler.cc b/art/runtime/quick_exception_handler.cc
-index 09bbb2a..ec363e2 100644
+index 37734f7..9ffea86 100644
 --- a/art/runtime/quick_exception_handler.cc
 +++ b/art/runtime/quick_exception_handler.cc
 @@ -659,7 +659,7 @@ class DeoptimizeStackVisitor final : public StackVisitor {
@@ -2114,10 +2069,10 @@ index 09bbb2a..ec363e2 100644
          new_frame->SetVReg(vreg, value);
        }
 diff --git a/art/runtime/runtime.cc b/art/runtime/runtime.cc
-index b1e71d3..7260ab2 100644
+index 1521809..5af87e8 100644
 --- a/art/runtime/runtime.cc
 +++ b/art/runtime/runtime.cc
-@@ -1530,7 +1530,7 @@ bool Runtime::Init(RuntimeArgumentMap&& runtime_options_in) {
+@@ -1532,7 +1532,7 @@ bool Runtime::Init(RuntimeArgumentMap&& runtime_options_in) {
    using Opt = RuntimeArgumentMap;
    Opt runtime_options(std::move(runtime_options_in));
    ScopedTrace trace(__FUNCTION__);
@@ -2126,7 +2081,7 @@ index b1e71d3..7260ab2 100644
  
    // Reload all the flags value (from system properties and device configs).
    ReloadAllFlags(__FUNCTION__);
-@@ -1561,7 +1561,7 @@ bool Runtime::Init(RuntimeArgumentMap&& runtime_options_in) {
+@@ -1563,7 +1563,7 @@ bool Runtime::Init(RuntimeArgumentMap&& runtime_options_in) {
    //       leading to logspam.
    {
      const uintptr_t sentinel_addr =
@@ -2136,10 +2091,10 @@ index b1e71d3..7260ab2 100644
                                                   reinterpret_cast<uint8_t*>(sentinel_addr),
                                                   gPageSize,
 diff --git a/art/runtime/runtime.h b/art/runtime/runtime.h
-index 97eac64..8d1677a 100644
+index 89020ef..061ee10 100644
 --- a/art/runtime/runtime.h
 +++ b/art/runtime/runtime.h
-@@ -860,7 +860,7 @@ class Runtime {
+@@ -857,7 +857,7 @@ class Runtime {
    // This helps diagnosing in case code tries to wrongly access such
    // entries.
    static mirror::Class* GetWeakClassSentinel() {
@@ -2149,7 +2104,7 @@ index 97eac64..8d1677a 100644
  
    // Create a normal LinearAlloc or low 4gb version if we are 64 bit AOT compiler.
 diff --git a/art/runtime/runtime_image.cc b/art/runtime/runtime_image.cc
-index c73810d..fd781c1 100644
+index b134c79..896e571 100644
 --- a/art/runtime/runtime_image.cc
 +++ b/art/runtime/runtime_image.cc
 @@ -119,12 +119,12 @@ class RuntimeImageHelper {
@@ -2260,7 +2215,7 @@ index c73810d..fd781c1 100644
                    sizeof(ImageHeader) +
                    classes_.Get(declaring_class->GetClassDef())));
          }
-@@ -1538,7 +1538,7 @@ class RuntimeImageHelper {
+@@ -1540,7 +1540,7 @@ class RuntimeImageHelper {
                return false;
              }
              type_copy = reinterpret_cast<mirror::Class*>(
@@ -2269,7 +2224,7 @@ index c73810d..fd781c1 100644
            } else {
              const dex::ClassDef* class_def = type->GetClassDef();
              DCHECK_NE(class_def, nullptr);
-@@ -1547,7 +1547,7 @@ class RuntimeImageHelper {
+@@ -1549,7 +1549,7 @@ class RuntimeImageHelper {
                return false;
              }
              type_copy = reinterpret_cast<mirror::Class*>(
@@ -2278,20 +2233,11 @@ index c73810d..fd781c1 100644
            }
            uint8_t* raw_addr = reinterpret_cast<uint8_t*>(copy) + offset.Int32Value();
            mirror::HeapReference<mirror::Object>* objref_addr =
-@@ -1872,7 +1872,7 @@ static bool EnsureDirectoryExists(const std::string& directory, std::string* err
- }
- 
- bool RuntimeImage::WriteImageToDisk(std::string* error_msg) {
--  if (gPageSize != kMinPageSize) {
-+  if (gPageSize != kElfSegmentAlignment) {
-     *error_msg = "Writing runtime image is only supported on devices with 4K page size";
-     return false;
-   }
 diff --git a/art/runtime/stack.cc b/art/runtime/stack.cc
-index c3130b3..3769fa1 100644
+index bcc1da7..969ef08 100644
 --- a/art/runtime/stack.cc
 +++ b/art/runtime/stack.cc
-@@ -213,7 +213,7 @@ ObjPtr<mirror::Object> StackVisitor::GetThisObject() const {
+@@ -200,7 +200,7 @@ ObjPtr<mirror::Object> StackVisitor::GetThisObject() const {
        if (!GetVReg(m, reg, kReferenceVReg, &value)) {
          return nullptr;
        }
@@ -2300,7 +2246,7 @@ index c3130b3..3769fa1 100644
      }
    }
  }
-@@ -281,9 +281,8 @@ bool StackVisitor::GetVReg(ArtMethod* m,
+@@ -268,9 +268,8 @@ bool StackVisitor::GetVReg(ArtMethod* m,
      }
      if (kind == kReferenceVReg) {
        // Perform a read barrier in case we are in a different thread and GC is ongoing.
@@ -2312,7 +2258,7 @@ index c3130b3..3769fa1 100644
      }
      return result;
 diff --git a/art/runtime/thread-inl.h b/art/runtime/thread-inl.h
-index 432453e..7f37a0b 100644
+index 6677123..06f6d3d 100644
 --- a/art/runtime/thread-inl.h
 +++ b/art/runtime/thread-inl.h
 @@ -44,7 +44,8 @@ inline size_t Thread::GetStackOverflowProtectedSize() {
@@ -2326,10 +2272,10 @@ index 432453e..7f37a0b 100644
  
  inline ObjPtr<mirror::Object> Thread::DecodeJObject(jobject obj) const {
 diff --git a/art/runtime/thread.cc b/art/runtime/thread.cc
-index 5bd97eb..1e99205 100644
+index 8c77bd3..a6583b8 100644
 --- a/art/runtime/thread.cc
 +++ b/art/runtime/thread.cc
-@@ -155,7 +155,9 @@ static constexpr bool kVerifyImageObjectsMarked = kIsDebugBuild;
+@@ -151,7 +151,9 @@ static constexpr bool kVerifyImageObjectsMarked = kIsDebugBuild;
  static const char* kThreadNameDuringStartup = "<native thread without managed peer>";
  
  void Thread::InitCardTable() {
@@ -2340,36 +2286,33 @@ index 5bd97eb..1e99205 100644
  }
  
  static void UnimplementedEntryPoint() {
-@@ -1380,7 +1382,7 @@ bool Thread::InitStack(uint8_t* read_stack_base, size_t read_stack_size, size_t
+@@ -1357,7 +1359,7 @@ bool Thread::InitStackHwm() {
    // The thread won't be able to do much with this stack: even the GC takes between 8K and 12K.
    DCHECK_ALIGNED_PARAM(static_cast<size_t>(GetStackOverflowProtectedSize()),
                         static_cast<int32_t>(gPageSize));
 -  size_t min_stack = GetStackOverflowProtectedSize() +
 +  size_t min_stack = 2 * GetStackOverflowProtectedSize() +  // twice: one to align the region
-       RoundUp(GetStackOverflowReservedBytes(kRuntimeQuickCodeISA) + 4 * KB, gPageSize);
+       RoundUp(GetStackOverflowReservedBytes(kRuntimeISA) + 4 * KB, gPageSize);
    if (read_stack_size <= min_stack) {
      // Note, as we know the stack is small, avoid operations that could use a lot of stack.
-@@ -1419,12 +1421,13 @@ bool Thread::InitStack(uint8_t* read_stack_base, size_t read_stack_size, size_t
+@@ -1388,9 +1390,13 @@ bool Thread::InitStackHwm() {
      // to install our own region so we need to move the limits
      // of the stack to make room for it.
  
--    SetStackBegin<stack_type>(
--        GetStackBegin<stack_type>() + read_guard_size + GetStackOverflowProtectedSize());
--    SetStackEnd<stack_type>(
--        GetStackEnd<stack_type>() + read_guard_size + GetStackOverflowProtectedSize());
--    SetStackSize<stack_type>(
--        GetStackSize<stack_type>() - (read_guard_size + GetStackOverflowProtectedSize()));
-+    uint8_t* old_begin = GetStackBegin<stack_type>();
+-    tlsPtr_.stack_begin += read_guard_size + GetStackOverflowProtectedSize();
+-    tlsPtr_.stack_end += read_guard_size + GetStackOverflowProtectedSize();
+-    tlsPtr_.stack_size -= read_guard_size + GetStackOverflowProtectedSize();
++    uint8_t* old_begin = tlsPtr_.stack_begin;
 +    size_t moved = static_cast<size_t>(
 +        AlignUp(old_begin + read_guard_size, GetStackOverflowProtectedSize()) - old_begin) +
 +        GetStackOverflowProtectedSize();
-+    SetStackBegin<stack_type>(old_begin + moved);
-+    SetStackEnd<stack_type>(GetStackEnd<stack_type>() + moved);
-+    SetStackSize<stack_type>(GetStackSize<stack_type>() - moved);
++    tlsPtr_.stack_begin += moved;
++    tlsPtr_.stack_end += moved;
++    tlsPtr_.stack_size -= moved;
  
-     InstallImplicitProtection<stack_type>();
+     InstallImplicitProtection();
    }
-@@ -4345,6 +4348,7 @@ class ReferenceMapVisitor : public StackVisitor {
+@@ -4277,6 +4283,7 @@ class ReferenceMapVisitor : public StackVisitor {
              LOG(FATAL) << "Found an unsaved callee-save register " << i << " (null GPRAddress) "
                         << "set in register_mask=" << register_mask << " at " << DescribeLocation();
            }
@@ -2378,7 +2321,7 @@ index 5bd97eb..1e99205 100644
              vreg_info.VisitRegister(ref_addr, i, this);
            }
 diff --git a/art/runtime/thread.h b/art/runtime/thread.h
-index 8ce9854..0998620 100644
+index 35e8fe8..a2ad30e 100644
 --- a/art/runtime/thread.h
 +++ b/art/runtime/thread.h
 @@ -28,6 +28,7 @@
@@ -2389,7 +2332,7 @@ index 8ce9854..0998620 100644
  #include "base/locks.h"
  #include "base/macros.h"
  #include "base/pointer_size.h"
-@@ -1336,7 +1337,7 @@ class EXPORT Thread {
+@@ -1285,7 +1286,7 @@ class EXPORT Thread {
    static mirror::Throwable* GetDeoptimizationException() {
      // Note that the mirror::Throwable must be aligned to kObjectAlignment or else it cannot be
      // represented by ObjPtr.

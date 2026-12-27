@@ -1,0 +1,6 @@
+#!/system/bin/sh
+# Say where the phone is: droidcrate-location LATITUDE LONGITUDE. See tools/Location.java in droidcrate-engine.
+appops set com.android.shell android:mock_location allow
+settings put secure location_providers_allowed +gps
+export CLASSPATH=/system/framework/droidcrate-tools.jar
+exec app_process /system/bin droidcrate.Location "$@"

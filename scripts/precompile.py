@@ -17,22 +17,24 @@ import subprocess
 import sys
 
 TOP = pathlib.Path(__file__).resolve().parent.parent
-ROOT = pathlib.Path(sys.argv[sys.argv.index("--root") + 1]).resolve() if "--root" in sys.argv else TOP / "rootfs"
+ROOT = pathlib.Path(sys.argv[sys.argv.index("--root") + 1]).resolve() if "--root" in sys.argv else TOP / "rootfs-35"
 ENGINE = next(p for p in (TOP / "bin/droidcrate-engine", TOP / "build/droidcrate-engine") if p.exists())
 OURS = b"oat\ndc1\0"  # the version in our compiled files (art/runtime/oat/oat.h)
 CORE = "/system/framework/arm64/boot"
 REST = "/system/framework/arm64/boot-framework-adservices"  # what is in updatable parts of Android, on top of the core
 SERVICES = "/system/framework/services.jar"
 RULE = "/system/framework/droidcrate-google.jar"  # before services.jar on the server's class path, see google/build.sh
-FRAMEWORK, WINDOW = "PCL[/system/framework/%s.jar]", "PCL[/system/system_ext/framework/androidx.window.%s.jar]"
+PARTS = [p for p in ("system", "product", "system_ext") if not (ROOT / p).is_symlink()]
+PRODUCT, EXTRA = ("/" + p if p in PARTS else "/system/" + p for p in ("product", "system_ext"))
+FRAMEWORK, WINDOW = "PCL[/system/framework/%s.jar]", "PCL[" + EXTRA + "/framework/androidx.window.%s.jar]"
 WINDOWS = [WINDOW % "extensions", WINDOW % "sidecar"]
 ADDED = {  # what isn't in Android's image: how much to compile, and the libraries it uses, in Android's order
     RULE: ("speed", FRAMEWORK % "com.android.location.provider"),
     # microG's apps: "verify" gives their processes one file of code to share, instead of 49 MB for each. Compiling all of
     # it takes 140 MB more and saves nothing measurable.
-    "/system/product/priv-app/GmsCore/GmsCore.apk": ("verify", "PCL[]{" + "#".join([
+    PRODUCT + "/priv-app/GmsCore/GmsCore.apk": ("verify", "PCL[]{" + "#".join([
         FRAMEWORK % name for name in ("android.test.base", "com.android.location.provider", "org.apache.http.legacy")] + WINDOWS) + "}"),
-    "/system/product/priv-app/Phonesky/Phonesky.apk": ("verify", "PCL[]{" + "#".join([FRAMEWORK % "android.test.base"] + WINDOWS) + "}"),
+    PRODUCT + "/priv-app/Phonesky/Phonesky.apk": ("verify", "PCL[]{" + "#".join([FRAMEWORK % "android.test.base"] + WINDOWS) + "}"),
 }
 
 
@@ -182,7 +184,7 @@ def main():
     if not host("/system/framework/arm64/boot.art").exists() or not settings(host(CORE + ".oat"))[1] or again:
         boot()
     todo = []
-    for f in sorted(host("/system").rglob("*/oat/arm64/*.odex*")):
+    for f in sorted(f for part in PARTS for f in host(part).rglob("*/oat/arm64/*.odex*")):
         odex = f.with_name(f.name.removesuffix(".orig"))
         if odex not in todo and (again or not current(odex)):
             todo.append(odex)

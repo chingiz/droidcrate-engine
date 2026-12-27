@@ -183,7 +183,7 @@ int path_guest(const char *host, char out[1024]) {
         n = (int)strlen(out);
     }
     // Shared storage is a view of /data/media, and apps only know files by their name there.
-    if (!strncmp(out, "/data/media/", 12) && isdigit(out[12]) && mount_at("/mnt/user/0/emulated")) {
+    if (!strncmp(out, "/data/media/", 12) && isdigit(out[12]) && (mount_at("/mnt/user/0/emulated") || mount_at("/mnt/runtime/default/emulated"))) {
         char inside[1024];
         strlcpy(inside, out + 12, sizeof inside);
         n = snprintf(out, 1024, "/storage/emulated/%s", inside);

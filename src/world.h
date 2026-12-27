@@ -25,7 +25,8 @@ struct proc {
     int tracer;                  // it asked to be traced by this process
     uint32_t args_len;           // its arguments, in the args page: /proc/PID/cmdline
     char name[16];
-    char exe[512], cwd[1024], cgroup[256], label[128];
+    char exe[512], cwd[1024], cgroup[256];
+    char label[160], label_next[160], label_files[160];  // see selinux.c
 };
 
 struct task { _Atomic int tid; int pid; char name[16]; };
@@ -45,6 +46,7 @@ struct world {
     char image[512];             // the folder with the unpacked apexes, "" if they are already in place
     char cache[512];             // where rewritten code is kept, see cache.c
     uint32_t version;
+    int api;                     // which Android this is: 24 is Android 7.0, 35 is Android 15
     _Atomic int init;            // the process Android knows as number 1
     _Atomic int ending;          // Android wants a restart (1) or to stop (2)
     bool booted;                 // started by `boot`: there are mounts, and Android's files are read-only
@@ -72,6 +74,8 @@ struct world {
 extern struct world *world;
 extern struct proc *me;
 
+int api_of(const char *root);                        // the same of a folder with Android's files; 0: unknown
+const char *android_name(const char *root);          // "Android 15"
 void world_open(const char *run, const char *root);  // root NULL: it exists already
 char *args_page(void);                               // ours, ARGS_SIZE bytes
 void world_lock(void);
@@ -83,6 +87,15 @@ void proc_args_done(char *args);
 void proc_after_fork(int parent);
 void proc_forked(int host_pid);                      // in the parent
 void proc_gone(int host_pid);
+// selinux.c
+void selinux_fill(void (*file)(const char *name, const void *content, size_t size));
+bool selinux_asks(const char *path);
+void selinux_answer(const char *path, const char *question, char out[256]);
+bool selinux_write(struct proc *p, const char *name, const char *text, size_t n);
+const char *selinux_read(struct proc *p, const char *name);
+const char *selinux_bpf(const char *path, char *out, size_t size);
+void selinux_exec(void);
+
 bool in_group(uint32_t gid);
 int proc_list(int *pids, int max);                   // macOS numbers of everything alive
 void task_add(int tid, int host_pid, const char *name);

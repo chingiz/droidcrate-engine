@@ -1,7 +1,7 @@
 #!/bin/bash
 # Show what the last program run with scripts/art.sh wrote to Android's log.
 # Android's log library also writes to /dev/pmsg0; scripts/art.sh puts a plain file there.
-exec python3 -I - "$(dirname "$0")/../rootfs/dev/pmsg0" <<'PY'
+exec python3 -I - "$(dirname "$0")/../rootfs-35/dev/pmsg0" <<'PY'
 import struct, sys
 data = open(sys.argv[1], 'rb').read(); at = 0
 while at + 7 <= len(data):

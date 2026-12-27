@@ -23,9 +23,8 @@ a call after that: -32
 servicemanager has forgotten it                          ok
 exit 0
 --- service
-Found 2 services:
-0	dce.test.echo: [dce.test.IEcho]
-1	manager: [android.os.IServiceManager]
+dce.test.echo: [dce.test.IEcho]
+manager: [android.os.IServiceManager]
 Service dce.test.echo: found
 Result: Parcel(	
 0x00000000: 00000002 00690068 00000000 00000002 '....h.i.........'
@@ -33,10 +32,6 @@ Result: Parcel(
 0x00000020: fffffff7 ffffffff                   '........        ')
 Result: Parcel(Error: 0xffffffffffffffb6 "Not a data message")
 --- dumpsys
-Currently running services:
   dce.test.echo
-  manager
 number 100, 2 arguments: one
-Found 1 services:
-0	manager: [android.os.IServiceManager]
-without servicemanager, clients wait for it
+Service dce.test.echo: not found

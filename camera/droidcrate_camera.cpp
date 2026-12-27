@@ -3,12 +3,10 @@
 //
 // Streams: preview (IMPLEMENTATION_DEFINED, filled as RGBA_8888), RGBA_8888, YUV_420_888
 // and JPEG (BLOB), up to three processed streams plus one JPEG at once, which covers
-// CameraX Preview + ImageAnalysis + ImageCapture. YUV and BLOB buffers only allocate
-// because droidcrate's gralloc wrapper (dc_gralloc.c) sits in front of redroid's gralloc;
-// they are NV21 with the layout at the end of the buffer (dc_layout.h).
+// CameraX Preview + ImageAnalysis + ImageCapture. All of it goes straight into droidcrate's own graphics memory
+// (drivers/buffer.h), which says where the colors of a YUV picture are.
 
 #include <android/binder_ibinder.h>
-#include <android/hardware_buffer.h>
 #include <android/log.h>
 
 #include <aidl/android/hardware/camera/device/BnCameraDevice.h>
@@ -43,8 +41,8 @@
 
 #include "dc_frames.h"
 #include "dc_jpeg.h"
-#include "dc_layout.h"
 #include "dc_picture.h"
+#include "../drivers/buffer.h"
 
 using ::droidcrate::JpegEncoder;
 using ::droidcrate::Painted;
@@ -96,7 +94,6 @@ namespace {
 constexpr char kServiceName[] = "android.hardware.camera.provider.ICameraProvider/internal/0";
 constexpr int kSensorW = 1920;  // 4:3 landscape sensor, like a phone's
 constexpr int kSensorH = 1440;
-constexpr int kCreateClone = 3;
 constexpr int64_t kFrameNs = 33333333;      // 30 fps
 constexpr int64_t kJpegStallNs = 100000000;  // JPEG stall reported to the framework
 constexpr int32_t kJpegMaxSize = 4 * 1024 * 1024;
@@ -781,31 +778,6 @@ bool supportedCombination(const std::vector<Stream>& streams) {
     return processed <= kMaxProcessedStreams && stalling <= kMaxStallingStreams;
 }
 
-struct DcHandle {
-    int version;
-    int numFds;
-    int numInts;
-    int data[];
-};
-
-using CreateFromHandleFn = int (*)(const AHardwareBuffer_Desc*, const DcHandle*, int32_t, AHardwareBuffer**);
-
-CreateFromHandleFn createFromHandle() {
-    static CreateFromHandleFn fn = nullptr;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        void* lib = dlopen("libnativewindow.so", RTLD_NOW);
-        if (lib == nullptr) {
-            ALOGE("dlopen libnativewindow: %s", dlerror());
-        } else {
-            fn = reinterpret_cast<CreateFromHandleFn>(dlsym(lib, "AHardwareBuffer_createFromHandle"));
-            if (fn == nullptr) ALOGE("AHardwareBuffer_createFromHandle missing: %s", dlerror());
-        }
-    }
-    return fn;
-}
-
 struct StreamInfo {
     int32_t width = 0;
     int32_t height = 0;
@@ -814,11 +786,8 @@ struct StreamInfo {
 };
 
 struct CachedBuffer {
-    AHardwareBuffer* hardware = nullptr;  // RGBA streams
-    uint8_t* map = nullptr;               // YUV and BLOB streams
-    size_t mapSize = 0;
-    std::vector<int> fds;
-    std::vector<int32_t> ints;
+    struct buffer* memory = nullptr;  // droidcrate's graphics memory, see drivers/buffer.h
+    uint8_t* map = nullptr;           // where it is in this program
 };
 
 struct PendingBuffer {
@@ -1003,7 +972,7 @@ class Session : public BnCameraDeviceSession {
     bool fill(const CachedBuffer& cached, const Picture& picture, const StreamInfo& info, const Settings& settings) {
         switch (info.kind) {
             case Kind::Rgba:
-                return fillRgba(cached.hardware, picture, info);
+                return fillRgba(cached, picture, info);
             case Kind::Yuv:
                 return fillYuv(cached, picture, info);
             case Kind::Blob:
@@ -1012,55 +981,35 @@ class Session : public BnCameraDeviceSession {
         return false;
     }
 
-    static bool fillRgba(AHardwareBuffer* hardware, const Picture& picture, const StreamInfo& info) {
-        void* address = nullptr;
-        if (hardware == nullptr ||
-            AHardwareBuffer_lock(hardware, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &address) != 0 ||
-            address == nullptr) {
-            ALOGE("RGBA lock failed");
-            return false;
-        }
-        AHardwareBuffer_Desc desc{};
-        AHardwareBuffer_describe(hardware, &desc);
-        const uint32_t stride = desc.stride > 0 ? desc.stride : desc.width;
-        const int width = std::min<int>(info.width, static_cast<int>(desc.width));
-        const int height = std::min<int>(info.height, static_cast<int>(desc.height));
-        std::vector<uint32_t> line(static_cast<size_t>(info.width));
-        for (int y = 0; y < height; ++y) {
-            picture.row(y, line.data());
-            std::memcpy(static_cast<uint32_t*>(address) + static_cast<size_t>(y) * stride, line.data(), static_cast<size_t>(width) * 4);
-        }
-        AHardwareBuffer_unlock(hardware, nullptr);
+    static bool fillRgba(const CachedBuffer& cached, const Picture& picture, const StreamInfo& info) {
+        const auto& memory = *cached.memory;
+        if (memory.width < info.width || memory.height < info.height || (memory.format != RGBA && memory.format != RGBX && memory.format != ANY)) return false;
+        for (int y = 0; y < info.height; ++y) picture.row(y, reinterpret_cast<uint32_t*>(cached.map) + static_cast<size_t>(y) * memory.stride);
         return true;
     }
 
     static bool fillYuv(const CachedBuffer& cached, const Picture& picture, const StreamInfo& info) {
-        if (cached.map == nullptr || cached.mapSize < sizeof(dc_layout)) return false;
-        const auto* layout = reinterpret_cast<const dc_layout*>(cached.map + cached.mapSize - sizeof(dc_layout));
-        if (layout->magic != DC_LAYOUT_MAGIC || layout->width < static_cast<uint32_t>(info.width) ||
-            layout->height < static_cast<uint32_t>(info.height) || layout->chroma_step != 2) {
-            ALOGE("YUV buffer has no droidcrate layout (is the gralloc wrapper installed?)");
-            return false;
-        }
+        const auto& memory = *cached.memory;
+        if (memory.width < info.width || memory.height < info.height || memory.step == 0) return false;
         std::vector<uint32_t> line(static_cast<size_t>(info.width));
         for (int y = 0; y < info.height; ++y) {
             picture.row(y, line.data());
-            uint8_t* row = cached.map + static_cast<size_t>(y) * layout->ystride;
+            uint8_t* row = cached.map + static_cast<size_t>(y) * memory.stride;
             for (int x = 0; x < info.width; ++x) row[x] = ::droidcrate::lumaOf(line[x]);
             if (y % 2 != 0) continue;
-            uint8_t* vu = cached.map + layout->chroma_offset + static_cast<size_t>(y / 2) * layout->cstride;
-            for (int x = 0; x + 1 < info.width; x += 2) {
-                vu[x] = ::droidcrate::redOf(line[x]);
-                vu[x + 1] = ::droidcrate::blueOf(line[x]);
+            const size_t start = static_cast<size_t>(y / 2) * memory.cstride;
+            uint8_t *cr = cached.map + memory.cr + start, *cb = cached.map + memory.cb + start;
+            for (int x = 0; x + 1 < info.width; x += 2, cr += memory.step, cb += memory.step) {
+                *cr = ::droidcrate::redOf(line[x]);
+                *cb = ::droidcrate::blueOf(line[x]);
             }
         }
         return true;
     }
 
     bool fillJpeg(const CachedBuffer& cached, const Picture& picture, const StreamInfo& info, const Settings& settings) {
-        if (cached.map == nullptr) return false;
-        size_t capacity = info.bufferSize > 0 ? static_cast<size_t>(info.bufferSize) : cached.mapSize;
-        capacity = std::min(capacity, cached.mapSize);
+        const size_t whole = static_cast<size_t>(cached.memory->width);  // memory for a JPEG is one row
+        const size_t capacity = info.bufferSize > 0 ? std::min(static_cast<size_t>(info.bufferSize), whole) : whole;
         const size_t trailer = 8;  // CameraBlob { blobId = JPEG (0x00FF), blobSizeBytes }
         std::vector<uint8_t> jpeg;
         // A real picture can need more room than the buffer has, so go down with the quality until it fits
@@ -1086,86 +1035,27 @@ class Session : public BnCameraDeviceSession {
         std::lock_guard<std::mutex> lock(mu_);
         const auto found = cache_.find(buffer.bufferId);
         if (found != cache_.end()) return &found->second;
-        if (buffer.buffer.fds.empty()) {
-            ALOGE("buffer %lld has no handle", static_cast<long long>(buffer.bufferId));
+        if (streams_.find(buffer.streamId) == streams_.end()) return nullptr;
+        const auto& handle = buffer.buffer;
+        struct buffer sent {};
+        if (handle.fds.size() != 1 || handle.ints.size() != BUFFER_INTS) {
+            ALOGE("unexpected buffer handle (fds %zu, ints %zu)", handle.fds.size(), handle.ints.size());
             return nullptr;
         }
-        const auto info = streams_.find(buffer.streamId);
-        if (info == streams_.end()) return nullptr;
-
+        sent.version = sizeof(struct native_handle);
+        sent.fds = 1;
+        sent.ints = BUFFER_INTS;
+        sent.fd = handle.fds[0].get();
+        std::memcpy(&sent.magic, handle.ints.data(), sizeof(int) * BUFFER_INTS);
         CachedBuffer cached;
-        for (const auto& fd : buffer.buffer.fds) {
-            if (fd.get() >= 0) {
-                const int copy = ::dup(fd.get());
-                if (copy >= 0) cached.fds.push_back(copy);
-            }
+        cached.memory = sent.magic == BUFFER_MAGIC ? buffer_copy(&sent) : nullptr;
+        cached.map = cached.memory != nullptr ? static_cast<uint8_t*>(buffer_map(cached.memory)) : nullptr;
+        if (cached.map == nullptr) {
+            ALOGE("can't use buffer %lld", static_cast<long long>(buffer.bufferId));
+            releaseCached(cached);
+            return nullptr;
         }
-        cached.ints = buffer.buffer.ints;
-
-        if (info->second.kind == Kind::Rgba) {
-            cached.hardware = importRgba(buffer, info->second);
-            if (cached.hardware == nullptr) {
-                releaseCached(cached);
-                return nullptr;
-            }
-        } else {
-            // YUV and BLOB: map redroid's ashmem region directly (fd, then size among the ints)
-            if (cached.fds.empty() || cached.ints.size() != DC_REDROID_HANDLE_INTS ||
-                cached.ints[0] != DC_REDROID_HANDLE_MAGIC || cached.ints[DC_HANDLE_INT_SIZE] <= 0) {
-                ALOGE("unexpected buffer handle (fds %zu, ints %zu)", cached.fds.size(), cached.ints.size());
-                releaseCached(cached);
-                return nullptr;
-            }
-            const size_t size = static_cast<size_t>(cached.ints[DC_HANDLE_INT_SIZE]);
-            void* map = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, cached.fds[0], 0);
-            if (map == MAP_FAILED) {
-                ALOGE("mmap of a %zu-byte buffer failed", size);
-                releaseCached(cached);
-                return nullptr;
-            }
-            cached.map = static_cast<uint8_t*>(map);
-            cached.mapSize = size;
-        }
-        auto inserted = cache_.emplace(buffer.bufferId, std::move(cached));
-        return &inserted.first->second;
-    }
-
-    static AHardwareBuffer* importRgba(const StreamBuffer& buffer, const StreamInfo& info) {
-        auto* native = static_cast<DcHandle*>(std::calloc(
-                1, sizeof(DcHandle) + (buffer.buffer.fds.size() + buffer.buffer.ints.size()) * sizeof(int)));
-        if (native == nullptr) return nullptr;
-        native->version = static_cast<int>(sizeof(DcHandle));
-        native->numFds = 0;
-        for (const auto& fd : buffer.buffer.fds) {
-            if (fd.get() >= 0) native->data[native->numFds++] = fd.get();
-        }
-        native->numInts = static_cast<int>(buffer.buffer.ints.size());
-        for (size_t i = 0; i < buffer.buffer.ints.size(); ++i) {
-            native->data[native->numFds + static_cast<int>(i)] = buffer.buffer.ints[i];
-        }
-        AHardwareBuffer_Desc desc{};
-        desc.width = static_cast<uint32_t>(info.width);
-        desc.height = static_cast<uint32_t>(info.height);
-        desc.layers = 1;
-        desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-        const uint64_t usages[] = {
-                AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
-                AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
-                AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
-        };
-        AHardwareBuffer* hardware = nullptr;
-        int rc = -1;
-        if (auto* create = createFromHandle()) {
-            for (uint64_t usage : usages) {
-                desc.usage = usage;
-                rc = create(&desc, native, kCreateClone, &hardware);
-                if (rc == 0 && hardware != nullptr) break;
-                hardware = nullptr;
-            }
-        }
-        std::free(native);
-        if (hardware == nullptr) ALOGE("createFromHandle failed rc=%d %dx%d", rc, info.width, info.height);
-        return hardware;
+        return &cache_.emplace(buffer.bufferId, cached).first->second;
     }
 
     void dropCaches(const std::vector<BufferCache>& caches) {
@@ -1179,12 +1069,8 @@ class Session : public BnCameraDeviceSession {
     }
 
     static void releaseCached(CachedBuffer& cached) {
-        if (cached.hardware != nullptr) AHardwareBuffer_release(cached.hardware);
-        cached.hardware = nullptr;
-        if (cached.map != nullptr) munmap(cached.map, cached.mapSize);
-        cached.map = nullptr;
-        for (int fd : cached.fds) ::close(fd);
-        cached.fds.clear();
+        if (cached.memory != nullptr) buffer_free(cached.memory);
+        cached = CachedBuffer{};
     }
 
     void releaseAllLocked() {
@@ -1259,16 +1145,8 @@ class Session : public BnCameraDeviceSession {
             returned.streamId = buffer.streamId;
             returned.bufferId = buffer.bufferId;
             returned.status = BufferStatus::ERROR;
-            if (buffer.cached != nullptr) {
-                for (int fd : buffer.cached->fds) {
-                    const int copy = ::dup(fd);
-                    if (copy >= 0) returned.buffer.fds.emplace_back(copy);
-                }
-                returned.buffer.ints = buffer.cached->ints;
-                if (info.width > 0 && fill(buffer, info, item.settings, item.frameNumber, look)) {
-                    returned.status = BufferStatus::OK;
-                }
-            }
+            // Android knows the buffer by its number
+            if (info.width > 0 && fill(buffer, info, item.settings, item.frameNumber, look)) returned.status = BufferStatus::OK;
             if (buffer.fence >= 0) ::close(buffer.fence);
             if (returned.status != BufferStatus::OK) {
                 ErrorMsg error;

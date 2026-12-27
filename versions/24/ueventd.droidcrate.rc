@@ -1,0 +1,2 @@
+# Who may use the devices that Android 7 does not know
+/dev/dma_heap/system      0444   system     system

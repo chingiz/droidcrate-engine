@@ -262,7 +262,7 @@ long netlink_open(int proto, uint64_t flags) {
     int fd = socket(AF_UNIX, SOCK_DGRAM, 0), big = 1 << 20;
     if (fd < 0) return err(-1);
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &big, sizeof big);
-    struct nl *l = calloc(1, sizeof *l);
+    struct nl *l = keep_new(sizeof *l);
     l->proto = proto;
     uint32_t k = count++;
     l->port = k ? (uint32_t)getpid() + (k << 22) : (uint32_t)pid_in(getpid());
@@ -274,7 +274,7 @@ long netlink_open(int proto, uint64_t flags) {
     int r = bind(fd, (struct sockaddr *)&u, sizeof u);
     pthread_fchdir_np(-1);
     close(dir);
-    if (r < 0) { long e = err(-1); close(fd); free(l); return e; }
+    if (r < 0) { long e = err(-1); close(fd); keep_free(l); return e; }
     fcntl(fd, F_SETFL, flags & 04000 ? O_NONBLOCK : 0);
     return file_add(fd, FILE_NETLINK, flags, l) ? fd : -24;
 }
@@ -283,7 +283,7 @@ void netlink_close(void *data) {
     char path[1200];
     snprintf(path, sizeof path, "%s/%s", folder(), l->name);
     if (strstr(l->name, ".s.") || strstr(l->name, ".g.")) unlink(path);
-    free(l);
+    keep_free(l);
 }
 static void listens(struct nl *l) {
     char from[1200], to[1200], name[48];

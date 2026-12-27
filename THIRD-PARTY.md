@@ -9,8 +9,10 @@ from it, and you may use, copy and pass it on under the licenses named here.
 (GPL version 2 with the Classpath exception). The changes are under the same licenses as the files they change. The rest of
 `art/`, outside `art/prebuilt/`, is under the Apache-2.0 license too.
 
+`art/24/droidcrate.patch` does the same for Android 7.0. It changes no file of OpenJDK.
+
 The files in `art/prebuilt/` are the result: Android's runtime (ART) and its compiler `dex2oat64`, built from Google's
-source for Android 15 (tag `android-15.0.0_r36`) with that patch, so that they run on macOS:
+source for Android 15 (tag `android-15.0.0_r1`) with that patch, so that they run on macOS:
 
 | Files | Made from | License |
 | --- | --- | --- |
@@ -20,17 +22,34 @@ source for Android 15 (tag `android-15.0.0_r36`) with that patch, so that they r
 | `libart.so` also contains | dlmalloc, by Doug Lea | public domain |
 | `libopenjdkjvm.so`, `libopenjdkjvmti.so` | ART's implementation of OpenJDK's `jvm.h` and `jvmti.h`, Copyright Oracle and the Android Open Source Project | [GPL version 2 with the Classpath exception](art/prebuilt/licenses/GPL-2.0-with-classpath-exception.txt), [notices](art/prebuilt/LICENSE.openjdk) |
 
-All of them were changed from the originals in December 2026 and are stripped of debug information. The complete source
-of the two files under the GPL, and what is needed to build them, is in [openjdk-source/](openjdk-source/README.md).
+The files in `art/24/prebuilt/` are the same for Android 7.0 (tag `android-7.0.0_r36`):
+
+| Files | Made from | License |
+| --- | --- | --- |
+| `libart.so`, `libart-compiler.so`, `dex2oat` | Android Open Source Project: ART, libbase, libziparchive and the headers of other parts | [Apache-2.0](art/prebuilt/licenses/Apache-2.0.txt) |
+| `libart-compiler.so` also contains | VIXL, Copyright 2014-2015 ARM Limited | BSD 3-clause, below |
+| `libart.so` also contains | dlmalloc, by Doug Lea | public domain |
+| `libopenjdkjvm.so` | ART's implementation of OpenJDK's `jvm.h`, Copyright Oracle and the Android Open Source Project | [GPL version 2 with the Classpath exception](art/prebuilt/licenses/GPL-2.0-with-classpath-exception.txt), [notices](art/prebuilt/LICENSE.openjdk) |
+| all four also contain | the C++ library of the Android NDK (libc++ and libc++abi), part of LLVM | Apache-2.0 with [LLVM Exceptions](https://llvm.org/LICENSE.txt) |
+
+All of them were built in December 2026, from sources changed as described, and are stripped of debug information. The complete
+source of the three files under the GPL, and what is needed to build them, is in [openjdk-source/](openjdk-source/README.md).
 
 ## The camera
 
 `camera/` is droidcrate's camera for Android, under the [Apache-2.0](camera/LICENSE) license. The built program contains
 code from the Android Open Source Project and LLVM's C++ library: see [camera/NOTICE](camera/NOTICE).
 
+## The drivers
+
+`drivers/` has droidcrate's drivers for Android's screen, graphics memory, sound and drawing. The two that draw,
+`vulkan.droidcrate.so` and, for Android 7, `libGLES_swiftshader.so`, are Google's
+[SwiftShader](https://github.com/google/swiftshader) (Apache-2.0) with small changes, built with LLVM, and the first one also with
+marl, SPIRV-Tools and astc-encoder. [drivers/NOTICE](drivers/NOTICE) has all licenses.
+
 ## Google Play services
 
-`google/droidcrate-google.jar` contains one class of the Android Open Source Project, `PackageInfoUtils`, taken from the
+`versions/35/droidcrate-google.jar` contains one class of the Android Open Source Project, `PackageInfoUtils`, taken from the
 Android below with one call added in December 2026. It is under the
 [Apache-2.0](art/prebuilt/licenses/Apache-2.0.txt) license.
 
@@ -39,12 +58,14 @@ aren't part of droidcrate-engine. Google Play is a trademark of Google LLC; neit
 
 ## Android itself
 
-The setup downloads Android 15 as published by the [redroid](https://github.com/remote-android/redroid-doc) project. It
-isn't part of droidcrate-engine, and its files keep the licenses of their authors.
+The setup downloads Android 15 or Android 7.0 from Google, as they are published for Android's own emulator, under the
+[license of the Android SDK](https://developer.android.com/studio/terms). They aren't part of droidcrate-engine, and the open
+source parts in them keep the licenses of their authors.
 
 ## VIXL's license
 
 Copyright 2014-2020, VIXL authors. All rights reserved.
+Copyright 2014-2015, ARM Limited. All rights reserved. (the version in Android 7.0's runtime)
 
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
 following conditions are met:

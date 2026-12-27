@@ -9,7 +9,7 @@ $ ls /system/bin
 abb
 abx
 abx2xml
-aconfigd-system
+aconfigd
 acpi
 adevice_fingerprint
 aflags
@@ -23,17 +23,18 @@ arping
 atrace
 audioserver
 auditctl
+avbctl
 awk
 base64
 basename
 bc
 bcc
 blank_screen
-blkdiscard
 blkid
 blockdev
 bmgr
 bootanimation
+bootctl
 bootstat
 bootstrap
 boringssl_self_test64
@@ -66,7 +67,6 @@ content
 cp
 cpio
 cppreopts.sh
-cpu-target-features
 credstore
 cut
 date
@@ -88,7 +88,6 @@ dnsmasq
 dos2unix
 dpm
 drmserver
-droidcrate-camera
 du
 dump.erofs
 dump.f2fs
@@ -271,6 +270,10 @@ od
 odsign
 ot-cli-ftd
 ot-ctl
+otapreopt
+otapreopt_chroot
+otapreopt_script
+otapreopt_slot
 paste
 patch
 perfetto
@@ -282,7 +285,6 @@ pintool
 pkill
 pm
 pmap
-prefetch
 preloads_copy.sh
 preopt2cachename
 printenv
@@ -300,6 +302,7 @@ realpath
 reboot
 record_binder
 recovery-persist
+recovery-refresh
 remount
 renice
 requestsync
@@ -380,19 +383,24 @@ telecom
 test
 time
 timeout
+tinycap
+tinyhostless
+tinymix
+tinypcminfo
+tinyplay
 tombstoned
 toolbox
 top
 touch
 toybox
 tr
+trace_redactor
 traced
 traced_perf
 traced_probes
 tracepath
 tracepath6
 traceroute6
-tradeinmode
 trigger_perfetto
 true
 truncate
@@ -414,6 +422,9 @@ unwind_info
 unwind_reg_info
 unwind_symbols
 unzip
+update_engine
+update_engine_client
+update_verifier
 uprobestats
 uptime
 usbd
@@ -458,7 +469,6 @@ cgroups.json
 classpaths
 compatconfig
 core.protolog.pb
-default_screenshot.png
 dirty-image-objects
 displayconfig
 event-log-tags
@@ -472,7 +482,6 @@ gps_debug.conf
 group
 hosts
 init
-kernel
 libnfc-nci.conf
 linker.config.pb
 llndk.libraries.txt
@@ -487,11 +496,13 @@ permissions
 preloaded-classes
 protolog.conf.json.gz
 public.libraries.txt
+res
 sanitizer.libraries.txt
 seccomp_policy
 security
 selinux
 sysconfig
+task_profiles
 task_profiles.json
 ueventd.rc
 vintf
@@ -521,14 +532,14 @@ libm.so
 libc.so
 exit 0
 $ toybox sha256sum /system/bin/toybox /system/lib64/libcrypto.so
-63a8e474dbfd14b4a6b5731adc7982d9e33ae4c713428ff92fcd32354746b3d1  /system/bin/toybox
-ed3032873dd743c153e3ae8a5737cd00e5624d63ead583694b68e0ba3abd7acb  /system/lib64/libcrypto.so
+77087889e78150a03f104b02e548c8c358909bccd4a5d775bb31764086f8b688  /system/bin/toybox
+de86aed1ec8808fc67e250b73d9f4d2e0a8c1ac574a105d6da741f40137c5a36  /system/lib64/libcrypto.so
 exit 0
 $ toybox cat /system/etc/hosts | toybox wc
       2       4      56
 exit 0
 $ cat /system/lib64/libc++.so | md5sum
-84680580c11de2f93d611d701b24e91c  -
+ce7f5940bb1f2b8083cb1e0ade97bea4  -
 exit 0
 $ ls /system/lib64 | sort -r | head -5 | tr a-z A-Z
 SPATIALIZER-AIDL-CPP.SO
@@ -565,7 +576,7 @@ $ seq 1 100000 | tail -1; seq 1 20 | xargs -n 5 echo
 16 17 18 19 20
 exit 0
 $ find /system/etc -name '*.rc' | sort | head -20
-/system/etc/init/UprobeStats-platform.rc
+/system/etc/init/UprobeStats.rc
 /system/etc/init/aconfigd.rc
 /system/etc/init/android.system.suspend-service.rc
 /system/etc/init/apexd.rc
@@ -605,7 +616,7 @@ $ date -u -d @1700000000 +%Y-%m-%dT%H:%M:%S
 2023-11-14T22:13:20
 exit 0
 $ stat -c '%s %a %F' /system/bin/toybox /system/bin/ls
-577072 755 regular file
+577128 755 regular file
 6 777 symbolic link
 exit 0
 $ T=/data/local/tmp/dce.compare; mkdir $T && echo hi > $T/a && cp $T/a $T/b && mv $T/b $T/c && cat $T/c && ls $T && rm -r $T && ls -d $T

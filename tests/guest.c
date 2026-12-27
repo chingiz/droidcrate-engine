@@ -195,6 +195,18 @@ static void memory(void) {
     memset(r, 3, 8192);
     r = mremap(r, 8192, 1 << 20, MREMAP_MAYMOVE);
     ok("growing a mapping keeps its content", r != MAP_FAILED && r[8191] == 3 && r[8192] == 0);
+    // Like SQLite: a file that is mapped, gets longer, and is mapped again
+    int g = memfd_create("growing", 0), right = 1;
+    ftruncate(g, 4096);
+    char *w = mmap(NULL, 4096, PROT_READ, MAP_SHARED, g, 0);
+    for (int size = 8192; size <= 1 << 16; size += 8192) {
+        for (int i = size / 2; i < size; i += 1024) { char c[1024]; memset(c, i / 1024 + 1, 1024); pwrite(g, c, 1024, i); }
+        w = mremap(w, (size_t)(size == 8192 ? 4096 : size - 8192), (size_t)size, MREMAP_MAYMOVE);
+        for (int i = size / 2; w != MAP_FAILED && i < size; i += 1024) right &= w[i] == i / 1024 + 1 && w[i + 1023] == i / 1024 + 1;
+    }
+    ok("growing a file's mapping shows the file", w != MAP_FAILED && right);
+    close(g);
+    ok("... and can be freed", !munmap(w, 1 << 16));
     void *many[3000];
     int good = 1;
     for (int i = 0; i < 3000; i++) { size_t n = (size_t)(i * 37 % 9000 + 1); many[i] = malloc(n); memset(many[i], i, n); }

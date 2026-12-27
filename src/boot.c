@@ -70,7 +70,53 @@ static void mounted(const char *at, const char *from, const char *type, const ch
     mount_add(&m);
 }
 
-static void fill_dev(void) {
+// Android's network has fixed addresses. It reads them from such a file, which our init.droidcrate.rc copies to where
+// it expects it. From the boot line come name servers (androidboot.droidcrate_dns=A,B) and a proxy (droidcrate_proxy=HOST:PORT,
+// droidcrate_proxy_exclude=A,B or droidcrate_pac=URL).
+static void number(char **o, uint32_t v) { v = htonl(v); memcpy(*o, &v, 4); *o += 4; }
+static void text(char **o, const char *s) { size_t n = strlen(s); *(*o)++ = 0; *(*o)++ = (char)n; memcpy(*o, s, n); *o += n; }
+static const char *option(const char *cmdline, const char *name, char out[256]) {
+    char key[60];
+    snprintf(key, sizeof key, "androidboot.droidcrate_%s=", name);
+    const char *at = strstr(cmdline, key);
+    if (!at) return NULL;
+    at += strlen(key);
+    size_t n = strcspn(at, " \n");
+    if (!n || n > 255) return NULL;
+    memcpy(out, at, n);
+    out[n] = 0;
+    return out;
+}
+static void fill_ipconfig(const char *cmdline) {
+    char out[2048], value[256], *o = out;
+    bool names = world->api >= 28;  // before that, networks had numbers, and there was only one with a cable
+    number(&o, names ? 3 : 2);
+    text(&o, "ipAssignment"); text(&o, "STATIC");
+    text(&o, "linkAddress"); text(&o, "10.0.2.2"); number(&o, 24);
+    text(&o, "gateway"); number(&o, 0); number(&o, 1); text(&o, "10.0.2.1");
+    if (!option(cmdline, "dns", value)) strlcpy(value, "10.0.2.3", sizeof value);  // see name_server() in socket.c
+    for (char *rest = value, *one; (one = strsep(&rest, ","));) if (*one) { text(&o, "dns"); text(&o, one); }
+    text(&o, "proxySettings");
+    if (option(cmdline, "pac", value)) { text(&o, "PAC"); text(&o, "proxyPac"); text(&o, value); }
+    else if (option(cmdline, "proxy", value) && strrchr(value, ':')) {
+        char *port = strrchr(value, ':');
+        *port++ = 0;
+        text(&o, "STATIC");
+        text(&o, "proxyHost"); text(&o, value);
+        text(&o, "proxyPort"); number(&o, (uint32_t)atoi(port));
+        if (option(cmdline, "proxy_exclude", value)) { text(&o, "exclusionList"); text(&o, value); }
+    } else text(&o, "NONE");
+    text(&o, "id");
+    if (names) text(&o, "eth0"); else number(&o, 0);
+    text(&o, "eos");
+    const char *path = in_run("dev/droidcrate/ipconfig.txt");
+    file(path, "", 0644);
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    write(fd, out, (size_t)(o - out));
+    close(fd);
+}
+
+static void fill_dev(const char *cmdline) {
     static const struct { const char *name; uint32_t major, minor; mode_t mode; } nodes[] = {
         {"null", 1, 3, 0666}, {"zero", 1, 5, 0666}, {"full", 1, 7, 0666}, {"random", 1, 8, 0666}, {"urandom", 1, 9, 0666}, {"kmsg", 1, 11, 0644}, {"kmsg_debug", 1, 11, 0622},
         {"tty", 5, 0, 0666}, {"ptmx", 5, 2, 0666}, {"fuse", 10, 229, 0666}, {"loop-control", 10, 237, 0660}, {"hw_random", 10, 183, 0660},
@@ -79,6 +125,8 @@ static void fill_dev(void) {
     for (size_t i = 0; i < sizeof nodes / sizeof *nodes; i++) device(in_run("dev/%s", nodes[i].name), nodes[i].major, nodes[i].minor, nodes[i].mode | S_IFCHR);
     static const char *const folders[] = {"block", "pts", "socket", "binderfs", "shm", "input", "dm-user", "dma_heap", "fscklogs", "cpuset", "cpuctl", "blkio", "memcg", "stune"};
     for (size_t i = 0; i < sizeof folders / sizeof *folders; i++) folder(in_run("dev/%s", folders[i]), 0, i == 8 ? 1000 : 0, i == 8 ? 0770 : 0755);
+    folder(in_run("dev/droidcrate"), 1000, 1003, 0755);  // where the display driver makes its socket
+    fill_ipconfig(cmdline);
     for (uint32_t i = 0; i < LOOPS; i++) device(in_run("dev/block/loop%u", i), 7, i, 0600 | S_IFBLK);
     for (uint32_t i = 0; i < INPUT_DEVICES; i++) {
         const char *at = in_run("dev/input/event%u", i);
@@ -87,6 +135,8 @@ static void fill_dev(void) {
     }
     input_create();
     device(in_run("dev/dma_heap/system"), 249, 0, 0444 | S_IFCHR);
+    if (world->api < 31) device(in_run("dev/ashmem"), 10, 58, 0666 | S_IFCHR);
+    if (world->api < 29) device(in_run("dev/xt_qtaguid"), 10, 59, 0644 | S_IFCHR);
     camera_create();
     static const char *const names[] = {"binder", "hwbinder", "vndbinder"};
     for (int i = 0; i < 3; i++) device(in_run("dev/binderfs/%s", names[i]), 235, (uint32_t)i + 1, 0666 | S_IFCHR);
@@ -118,6 +168,13 @@ static void fill_proc_sys(const char *cmdline) {
     file(in_run("proc/asound/version"), "", 0444);
 }
 
+static void selinux_file(const char *name, const void *content, size_t size) {
+    const char *path = in_run("sys/fs/selinux/%s", name);
+    file(path, "", 0644);
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    write(fd, content, size);
+    close(fd);
+}
 static void fill_sys(void) {
     static const char *const folders[] = {"block", "bus", "class/net", "class/power_supply", "class/thermal", "class/wakeup", "class/android_usb", "class/udc", "class/input", "class/rtc", "class/leds", "class/backlight",
         "dev/block", "dev/char", "devices/system/cpu", "devices/virtual/net", "devices/virtual/block", "firmware", "fs/cgroup", "fs/pstore", "fs/bpf", "fs/fuse/connections", "fs/f2fs", "fs/ext4",
@@ -128,7 +185,7 @@ static void fill_sys(void) {
         unlink(in_run("sys/%s/.keep", folders[i]));
         (void)path;
     }
-    rmdir(in_run("sys/fs/selinux"));  // Android then knows that it is switched off
+    selinux_fill(selinux_file);
     static const struct { const char *name, *text; } files[] = {
         {"power/state", "freeze mem\n"}, {"power/wake_lock", ""}, {"power/wake_unlock", ""}, {"power/wakeup_count", "0\n"}, {"power/pm_wakeup_irq", ""}, {"power/autosleep", "off\n"}, {"power/resume", ""},
         {"power/suspend_stats/success", "0\n"}, {"power/suspend_stats/fail", "0\n"}, {"power/suspend_stats/failed_freeze", "0\n"}, {"power/suspend_stats/failed_prepare", "0\n"},
@@ -144,6 +201,18 @@ static void fill_sys(void) {
         file(in_run("sys/block/loop%d/queue/nr_requests", i), "128\n", 0644);
         file(in_run("sys/block/loop%d/queue/read_ahead_kb", i), "128\n", 0644);
     }
+    // Processors with one speed for all. Android 7 counts the folders, 15 complains a lot without a speed.
+    char all[256] = "";
+    for (long i = 0; i < sysconf(_SC_NPROCESSORS_ONLN); i++) {
+        file(in_run("sys/devices/system/cpu/cpu%ld/online", i), "1\n", 0644);
+        symlink("../cpufreq/policy0", in_run("sys/devices/system/cpu/cpu%ld/cpufreq", i));
+        size_t n = strlen(all);
+        snprintf(all + n, sizeof all - n, "%s%ld", i ? " " : "", i);
+    }
+    strlcat(all, "\n", sizeof all);
+    static const char *const speeds[][2] = {{"affected_cpus"}, {"related_cpus"}, {"cpuinfo_min_freq", "4000000\n"}, {"cpuinfo_max_freq", "4000000\n"},
+        {"scaling_min_freq", "4000000\n"}, {"scaling_max_freq", "4000000\n"}, {"scaling_cur_freq", "4000000\n"}, {"stats/time_in_state", "4000000 0\n"}};
+    for (size_t i = 0; i < sizeof speeds / sizeof *speeds; i++) file(in_run("sys/devices/system/cpu/cpufreq/policy0/%s", speeds[i][0]), speeds[i][1] ? speeds[i][1] : all, 0444);
     static const char *const net[2][10] = {{"lo", "1", "772", "65536", "unknown", "00:00:00:00:00:00", "0x9"}, {"eth0", "2", "1", "1500", "up", "02:dc:da:7e:00:01", "0x1003"}};
     for (int i = 0; i < 2; i++) {
         const char *n = net[i][0];
@@ -216,6 +285,17 @@ static bool same_engine(const char *copy) {
     struct stat a, b;
     return !stat(copy, &a) && !stat(opt.engine, &b) && a.st_size == b.st_size && a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec;
 }
+// Android 7 to 9 need a build of their own, see fork.c.
+void engine_for(char **argv) {
+    char old[1100];
+    int api = api_of(opt.root);
+    snprintf(old, sizeof old, "%s-old", opt.engine);
+    if (place || !api || api > 28) return;
+    if (access(old, X_OK)) die("%s is missing, which Android %d needs", old, api);
+    setenv("DROIDCRATE_ENGINE_ROOT", opt.root, 1);
+    execv(old, argv);
+    die("can't start %s", old);
+}
 static void own_engine(char **argv) {
     char copy[1100];
     snprintf(copy, sizeof copy, "%s/droidcrate-engine", opt.run);
@@ -251,14 +331,19 @@ static void prepare(const char *cmdline, int port) {
     folder(data, 1000, 1000, 0771);
     mkdir(in_run("tmp"), 0700);
     mkdir(in_run("loop"), 0700);
-    fill_dev();
+    fill_dev(cmdline);
     fill_proc_sys(cmdline);
     fill_sys();
     mounted("/dev", in_run("dev"), "tmpfs", "tmpfs");
     mounted("/proc", in_run("proc"), "proc", "proc");
     mounted("/sys", in_run("sys"), "sysfs", "sysfs");
+    mounted("/sys/fs/selinux", in_run("sys/fs/selinux"), "selinuxfs", "selinuxfs");
     static const char *const empty[] = {"/mnt", "/metadata", "/cache", "/debug_ramdisk", "/second_stage_resources", "/tmp", "/acct", "/config", "/bootstrap-apex", "/storage", "/data_mirror", "/postinstall", "/ipc"};
     for (size_t i = 0; i < sizeof empty / sizeof *empty; i++) {
+        if (world->api < 29) {  // these have fewer folders
+            snprintf(path, sizeof path, "%s%s", opt.root, empty[i]);
+            if (access(path, F_OK)) continue;
+        }
         const char *at = in_run("tmp%s", empty[i]);
         folder(at, i < 6 ? 0 : 0, i ? 0 : 1000, 0755);
         mounted(empty[i], at, "tmpfs", "tmpfs");
@@ -266,6 +351,7 @@ static void prepare(const char *cmdline, int port) {
     static const char *const more[] = {"mnt/vendor", "mnt/product", "mnt/user", "mnt/pass_through", "mnt/runtime", "mnt/media_rw", "mnt/installer", "mnt/androidwritable"};
     for (size_t i = 0; i < sizeof more / sizeof *more; i++) folder(in_run("tmp/%s", more[i]), 0, 0, 0755);
     mounted("/data", data, "ext4", "/dev/block/data");
+    if (world->api < 29) goto done;  // those get them from versions/*/init.droidcrate.rc
     // Android's init reads the properties of its first stage from here, before everybody else's.
     for (const char *p = "system/etc/ramdisk/", *s = p; (s = strchr(s, '/')); s++) folder(in_run("tmp/second_stage_resources/%.*s", (int)(s - p), p), 0, 0, 0755);
     FILE *f = fopen(in_run("tmp/second_stage_resources/system/etc/ramdisk/build.prop"), "w");
@@ -274,13 +360,14 @@ static void prepare(const char *cmdline, int port) {
         // Apps see each other's folder names: hiding them takes mounts of their own for each app.
         "persist.zygote.app_data_isolation=false\npersist.sys.vold_app_data_isolation_enabled=false\n", port);
     fclose(f);
+done:
     world->net_address = htonl(0x0a000202);  // 10.0.2.2/24, as good as any
     world->net_prefix = 24;
     world->booted = true;
     cache_clean();
 }
 
-int boot(int argc, char **argv) {
+int boot(const char *root, int argc, char **argv) {
     const char *dir = NULL, *only = "", *extra[32];
     int port = 5650, width = 1080, height = 2400, dpi = 420, fps = 30, more = 0;
     for (int i = 0; i < argc; i++) {
@@ -291,15 +378,19 @@ int boot(int argc, char **argv) {
         else if (!strcmp(argv[i], "--set") && i + 1 < argc && more < 30) extra[more++] = argv[++i];
         else if (!strcmp(argv[i], "--trace")) opt.trace = 1;
         else if (!strcmp(argv[i], "--trace-only") && i + 1 < argc) only = argv[++i];
-        else if (!strcmp(argv[i], "--root") && i + 1 < argc) { if (!realpath(argv[++i], opt.root) || strlen(opt.root) > 700) die("no Android files at %s", argv[i]); }
+        else if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
         else die("boot doesn't know %s", argv[i]);
     }
     char path[1100];
     if (!dir) die("which instance? --instance DIR");
+    if (!realpath(root, opt.root) || strlen(opt.root) > 700) die("no Android files at %s", root);
     mkdir(dir, 0700);
     instance_use(dir);
     if (claim() < 0) die("%s is already running", instance);
+    engine_for(argv - 2);
     own_engine(argv - 2);
+    int api = api_of(opt.root);
+    bool old = api && api < 29;
     signal(SIGINT, on_stop);
     signal(SIGTERM, on_stop);
     signal(SIGHUP, on_stop);
@@ -307,15 +398,13 @@ int boot(int argc, char **argv) {
     char cmdline[8192] = "";
     int n = 0;
     snprintf(words[n++], 300, "/init");
-    snprintf(words[n++], 300, "second_stage");
-    static const char *const fixed[] = {"qemu=1", "androidboot.hardware=redroid", "androidboot.redroid_gpu_mode=guest", "androidboot.use_memfd=1",
-        "androidboot.redroid_net_ndns=1", "androidboot.redroid_net_dns1=10.0.2.3",  // the latter: see name_server() in socket.c
-        "androidboot.use_redroid_stream=1"};  // the display driver gives its pictures to whoever asks, see window.c
-    for (int i = 0; i < 7; i++) strlcpy(words[n++], fixed[i], 300);
-    snprintf(words[n++], 300, "androidboot.redroid_width=%d", width);
-    snprintf(words[n++], 300, "androidboot.redroid_height=%d", height);
-    snprintf(words[n++], 300, "androidboot.redroid_dpi=%d", dpi);
-    snprintf(words[n++], 300, "androidboot.redroid_fps=%d", fps);
+    snprintf(words[n++], 300, old ? "--second-stage" : "second_stage");
+    strlcpy(words[n++], "androidboot.hardware=droidcrate", 300);
+    strlcpy(words[n++], "androidboot.selinux=permissive", 300);
+    snprintf(words[n++], 300, "androidboot.droidcrate_width=%d", width);  // for our drivers, see drivers/hwcomposer.c
+    snprintf(words[n++], 300, "androidboot.droidcrate_height=%d", height);
+    snprintf(words[n++], 300, "androidboot.droidcrate_dpi=%d", dpi);
+    snprintf(words[n++], 300, "androidboot.droidcrate_fps=%d", fps);
     snprintf(words[n++], 300, "androidboot.droidcrate_port=%d", port);
     for (int i = 0; i < more; i++) {  // --set, also of something that is already there
         int at = 2;
@@ -335,16 +424,21 @@ int boot(int argc, char **argv) {
         pid_t pid = fork();
         if (pid < 0) die("can't fork");
         if (!pid) {
-            char *args[41], *env[] = {"PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin", NULL};
-            for (int i = 0; i < n; i++) args[i] = words[i];
-            args[n] = NULL;
+            char *args[3] = {words[0], words[1], NULL}, *env[] = {"PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin", NULL}, *bare[] = {"HOME=/", "TERM=linux", NULL};
+            const char *init = old ? "/init" : "/system/bin/init";
             setsid();
             signal(SIGINT, SIG_DFL);
             signal(SIGTERM, SIG_DFL);
             signal(SIGHUP, SIG_DFL);
             proc_after_fork(getppid());
             world->init = getpid();
-            program_run("/system/bin/init", args, env, false);
+            strlcpy(me->label, "u:r:init:s0", sizeof me->label);
+            if (place) {  // a forked child wouldn't keep x18
+                char *more[7] = {opt.engine, "--exec", opt.run, (char *)init};
+                for (int i = 0; args[i]; i++) more[4 + i] = args[i];
+                die("can't start init: %s", strerror(engine_exec(more, old ? bare : env)));
+            }
+            program_run(init, args, old ? bare : env, false);
         }
         camera_boot();
         int status = 0;

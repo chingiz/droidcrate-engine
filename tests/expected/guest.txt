@@ -24,6 +24,8 @@ a 4 KB hole leaves its neighbours alone              ok
 ... and can be filled again, with zeroes             ok
 a file mapped from a 4 KB offset                     ok
 growing a mapping keeps its content                  ok
+growing a file's mapping shows the file              ok
+... and can be freed                                 ok
 malloc and free                                      ok
 create, write, seek, read, stat                      ok
 creating it again fails                              ok

@@ -1,6 +1,6 @@
 // droidcrate-engine window: Android's screen as a Mac window.
 //
-// The display driver gives every finished picture to a program that connects to /ipc/hwcomposer.sock: one
+// The display driver (drivers/hwcomposer.c) gives every finished picture to a program that connects to its socket: one
 // message that describes the buffer, one with the buffer itself (shared memory), and it goes on when three bytes
 // come back. While nobody is connected Android doesn't put its picture together at all, so a closed or covered
 // window costs nothing. Clicks and keys go the other way, through the input devices of input.c.
@@ -98,7 +98,8 @@ static void turn_to(int quarters);
 static void now_turned(void *quarters) { if (seconds() > turning) turn_to((int)(long)quarters); }
 static void check_turned(void *unused) {
     char out[128];
-    ask("dumpsys display | grep -m1 -o 'mCurrentOrientation=.'; cmd window user-rotation", out, sizeof out);
+    ask(world->api >= 33 ? "dumpsys display | grep -m1 -o 'mCurrentOrientation=.'; cmd window user-rotation"
+        : "dumpsys display | grep -m1 -o 'mCurrentOrientation=.'; echo lock $(settings get system user_rotation)", out, sizeof out);
     char *drawn = strchr(out, '='), *held = strstr(out, "lock ");
     if (!drawn || drawn[1] < '0' || drawn[1] > '3') return;
     int now = drawn[1] - '0';
@@ -179,7 +180,7 @@ static int file_from(int s) {
 }
 
 static int driver_connect(void) {
-    struct sockaddr_un a = {.sun_family = AF_UNIX, .sun_path = "hwcomposer.sock"};  // we are in its folder: names can only have 104 letters
+    struct sockaddr_un a = {.sun_family = AF_UNIX, .sun_path = "dev/droidcrate/screen"};  // from this folder, because names can only have 104 letters
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (!connect(s, (void *)&a, sizeof a)) return s;
     close(s);
@@ -498,10 +499,11 @@ static void take_screenshot(void *unused) {
     strftime(when, sizeof when, "%Y-%m-%d at %H.%M.%S", localtime(&now));
     snprintf(path, sizeof path, "%s/Desktop/Screenshot - %s - %s.png", getenv("HOME") ?: "", name_, when);
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    bool ok = fd >= 0 && done(start("screencap -p", fd));
+    bool ok = fd >= 0 && done(start("screencap -p", fd)) && lseek(fd, 0, SEEK_END) > 0;
+    bool refused = fd >= 0 && !ok;  // before Android 15, for screens that forbid it
     if (fd >= 0) close(fd);
     if (fd >= 0 && !ok) unlink(path);
-    dispatch_async_f(dispatch_get_main_queue(), ok ? "Saved to the Desktop" : "Can't save to the Desktop", say);
+    dispatch_async_f(dispatch_get_main_queue(), ok ? "Saved to the Desktop" : refused ? "The app forbids it" : "Can't save to the Desktop", say);
 }
 
 // ---- the menu ----
@@ -511,7 +513,10 @@ static void on_act(id self, SEL s, id item) {
     long what = NUMBER(item, "tag");
     if (what <= QUIETER) key(codes[what], false);
     if (what == TURN) {
-        tell(phone.turned ? "cmd window user-rotation lock 0" : "cmd window user-rotation lock 1");
+        static const char *const turn[2][2] = {  // older versions have no command for it
+            {"settings put system accelerometer_rotation 0; settings put system user_rotation 1", "settings put system accelerometer_rotation 0; settings put system user_rotation 0"},
+            {"cmd window user-rotation lock 1", "cmd window user-rotation lock 0"}};
+        tell(turn[world->api >= 33][phone.turned ? 1 : 0]);
         turn_to(phone.turned ? 0 : 1);
         turning = seconds() + 1;
         dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1100000000), dispatch_get_main_queue(), NULL, ask_turned);
@@ -560,7 +565,7 @@ int window(const char *dir, const char *title) {
     phone.height = world->height;
     phone.dpi = world->dpi;
     char path[1100];
-    snprintf(path, sizeof path, "%s/tmp/ipc", opt.run);
+    strlcpy(path, opt.run, sizeof path);
     if (chdir(path)) die("no display driver at %s", path);
     signal(SIGPIPE, SIG_IGN);
     questions = dispatch_queue_create("questions", NULL);

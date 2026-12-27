@@ -47,6 +47,7 @@ _Noreturn void program_run(const char *path, char **argv, char **envp, bool rest
     struct rlimit files_ = {61440, RLIM_INFINITY};
     if (setrlimit(RLIMIT_NOFILE, &files_) < 0) { getrlimit(RLIMIT_NOFILE, &files_); files_.rlim_cur = 50000 < files_.rlim_max ? 50000 : files_.rlim_max; setrlimit(RLIMIT_NOFILE, &files_); }
     umask(0);
+    mem_begin();
     files_adopt_all();
     claim_keys();
     signals_init();
@@ -65,7 +66,7 @@ static void usage(void) {
          "       droidcrate-engine stop DIR\n"
          "       droidcrate-engine --version\n\n"
          "  --instance DIR   a whole Android: its data is kept in this folder. Without it a program runs on its own.\n"
-         "  --root DIR   Android's files (default: $DROIDCRATE_ENGINE_ROOT, then ../rootfs next to this program)\n"
+         "  --root DIR   Android's files (default: $DROIDCRATE_ENGINE_ROOT, then ../rootfs-35 next to this program)\n"
          "  --trace      print every system call the program makes");
 }
 
@@ -104,6 +105,11 @@ int main(int argc, char **argv, char **envp) {
     char self[MAXPATHLEN], root[MAXPATHLEN];
     uint32_t n = sizeof self;
     if (_NSGetExecutablePath(self, &n) || !realpath(self, opt.engine)) die("can't find myself");
+    engine_settle(argv, envp);
+    if (argc == 2 && !strcmp(argv[1], "--fork")) {  // a child of a program that needs x18, see fork.c
+        claim_keys();
+        fork_arrive();
+    }
     if (argc > 4 && !strcmp(argv[1], "--exec")) {  // from execve, see program_exec
         world_open(argv[2], NULL);
         program_run(argv[3], argv + 4, envp, true);
@@ -115,7 +121,7 @@ int main(int argc, char **argv, char **envp) {
     if (argc == 2 && !strcmp(argv[1], "--version")) { puts("droidcrate-engine " VERSION); return 0; }
     const char *given = getenv("DROIDCRATE_ENGINE_ROOT");
     if (given) strlcpy(root, given, sizeof root);
-    else snprintf(root, sizeof root, "%.*s/../rootfs", (int)(strrchr(opt.engine, '/') - opt.engine), opt.engine);
+    else snprintf(root, sizeof root, "%.*s/../rootfs-35", (int)(strrchr(opt.engine, '/') - opt.engine), opt.engine);
     if (argc == 5 && !strcmp(argv[1], "trace")) {  // trace DIR PID on|off, for debugging
         instance_use(argv[2]);
         instance_engine(argv);
@@ -153,9 +159,10 @@ int main(int argc, char **argv, char **envp) {
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else { usage(); return strcmp(argv[i], "--help") ? 2 : 0; }
     }
+    if (argc > 1 && !strcmp(argv[1], "boot")) return boot(root, argc - 2, argv + 2);
     if (!instance && (!realpath(root, opt.root) || strlen(opt.root) > 700)) die("no Android files at %s", root);
-    if (argc > 1 && !strcmp(argv[1], "boot")) return boot(argc - 2, argv + 2);
     if (i >= argc) { usage(); return 2; }
+    if (!instance) engine_for(argv);
     char run_[1024];
     if (instance) { instance_use(instance); instance_engine(argv); strlcpy(run_, opt.run, sizeof run_); }
     else run_folder(run_);

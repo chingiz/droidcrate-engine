@@ -12,6 +12,39 @@
 
 struct image { uint64_t base, entry, phdrs; int phnum; char interp[256]; };
 SYS(mmap);
+SYS(mprotect);
+#define UP4(x) (((x) + 4095) & ~4095ull)
+#define DOWN4(x) ((x) & ~4095ull)
+
+static uint64_t prot_of(const struct phdr *p) { return (p->flags & 4 ? 1 : 0) | (p->flags & 2 ? 2 : 0) | (p->flags & 1 ? 4 : 0); }
+
+// Android 7 to 9 have a few programs without a linker (init, adbd) that want to be at a fixed address below 4 GB, where
+// macOS lets nobody be. Their code finds everything relative to itself, but their tables hold addresses. So each word
+// in the tables that is an address inside of the program moves with it.
+static bool load_moved(int fd, const struct ehdr *h, const struct phdr *ph, uint64_t lo, uint64_t hi, uint64_t base) {
+    if (sys_mprotect(NULL, base + lo, hi - lo, 3, 0, 0, 0) < 0) return false;
+    for (int i = 0; i < h->phnum; i++)
+        if (ph[i].type == PT_LOAD && pread(fd, (void *)(base + ph[i].vaddr), ph[i].filesz, (off_t)ph[i].offset) != (ssize_t)ph[i].filesz) return false;
+    struct shdr sh[64];
+    if (!h->shnum || h->shnum > 64 || pread(fd, sh, h->shnum * sizeof *sh, (off_t)h->shoff) != (ssize_t)(h->shnum * sizeof *sh)) return false;
+    for (int i = 0; i < h->shnum; i++) {
+        if ((sh[i].flags & 7) != 3 || (sh[i].type != 1 && (sh[i].type < 14 || sh[i].type > 16))) continue;  // tables that can be written to
+        if (sh[i].addr < lo || sh[i].addr + sh[i].size > hi) return false;
+        uint64_t *w = (uint64_t *)(base + ((sh[i].addr + 7) & ~7ull)), *end = (uint64_t *)(base + ((sh[i].addr + sh[i].size) & ~7ull));
+        for (; w < end; w++) if (*w > lo && *w < hi) *w += base;
+    }
+    // Its own description, which it looks at to protect itself
+    struct phdr *own = NULL;
+    for (int i = 0; i < h->phnum; i++) if (ph[i].type == PT_LOAD && h->phoff >= ph[i].offset && h->phoff < ph[i].offset + ph[i].filesz) own = (struct phdr *)(base + ph[i].vaddr + h->phoff - ph[i].offset);
+    if (!own) return false;
+    for (int i = 0; i < h->phnum; i++) if (own[i].vaddr) own[i].vaddr += base;
+    for (int i = 0; i < h->phnum; i++) {
+        if (ph[i].type != PT_LOAD) continue;
+        uint64_t from = base + DOWN4(ph[i].vaddr), to = base + UP4(ph[i].vaddr + ph[i].memsz);
+        if (sys_mprotect(NULL, from, to - from, prot_of(&ph[i]), 0, 0, 0) < 0) return false;
+    }
+    return true;
+}
 
 static int load(const char *host, struct image *im) {
     struct ehdr h;
@@ -21,38 +54,42 @@ static int load(const char *host, struct image *im) {
     if (pread(fd, &h, sizeof h, 0) != sizeof h || !elf_is_arm64(&h) || h.phnum > 32) goto out;
     size_t n = h.phnum * sizeof *ph;
     if (pread(fd, ph, n, (off_t)h.phoff) != (ssize_t)n) goto out;
-    if (h.type == 2) { note("%s: needs a fixed address, which isn't supported", host); goto out; }
     uint64_t lo = ~0ull, hi = 0;
     for (int i = 0; i < h.phnum; i++) {
         if (ph[i].type == PT_INTERP && ph[i].filesz < sizeof im->interp) pread(fd, im->interp, ph[i].filesz, (off_t)ph[i].offset);
         if (ph[i].type != PT_LOAD) continue;
-        if ((ph[i].vaddr - ph[i].offset) % PAGE) { note("%s: built for 4 KB pages", host); goto out; }
+        if ((ph[i].vaddr - ph[i].offset) % 4096) goto out;
         if (PAGE_DOWN(ph[i].vaddr) < lo) lo = PAGE_DOWN(ph[i].vaddr);
         if (PAGE_UP(ph[i].vaddr + ph[i].memsz) > hi) hi = PAGE_UP(ph[i].vaddr + ph[i].memsz);
     }
+    if (h.type == 2 && *im->interp) { note("%s: needs a fixed address, which isn't supported", host); goto out; }
     r = -12;
     long at = sys_mmap(NULL, 0, hi - lo, 0, 0x22, ~0ull, 0);
     if (at < 0) goto out;
     im->base = (uint64_t)at - lo;
+    for (int i = 0; i < h.phnum; i++) if (ph[i].type == PT_PHDR) im->phdrs = im->base + ph[i].vaddr;
+    if (!im->phdrs) im->phdrs = im->base + (h.type == 2 ? lo : 0) + h.phoff;
+    im->entry = im->base + h.entry;
+    im->phnum = h.phnum;
+    if (h.type == 2) {
+        r = load_moved(fd, &h, ph, lo, hi, im->base) ? 0 : -8;
+        if (r) note("%s: can't be moved", host);
+        goto out;
+    }
     for (int i = 0; i < h.phnum; i++) {
         struct phdr *p = &ph[i];
-        if (p->type == PT_PHDR) im->phdrs = im->base + p->vaddr;
         if (p->type != PT_LOAD) continue;
-        uint64_t start = im->base + PAGE_DOWN(p->vaddr), file_end = im->base + p->vaddr + p->filesz, end = im->base + p->vaddr + p->memsz;
-        uint64_t prot = (p->flags & 4 ? 1 : 0) | (p->flags & 2 ? 2 : 0) | (p->flags & 1 ? 4 : 0);
+        uint64_t start = im->base + DOWN4(p->vaddr), file_end = im->base + p->vaddr + p->filesz, end = im->base + p->vaddr + p->memsz, prot = prot_of(p);
         if (p->filesz) {
-            long at_ = sys_mmap(NULL, start, file_end - start, prot, 0x12, (uint64_t)fd, PAGE_DOWN(p->offset));
+            long at_ = sys_mmap(NULL, start, file_end - start, prot, 0x12, (uint64_t)fd, DOWN4(p->offset));
             if (at_ < 0) { r = (int)at_; note("%s: can't map %#llx-%#llx (%d)", host, start, file_end, r); goto out; }
         }
         if (end > file_end && prot & 2) {
-            uint64_t page = p->filesz ? PAGE_UP(file_end) : start;
+            uint64_t page = p->filesz ? UP4(file_end) : start;
             if (p->filesz) memset((void *)file_end, 0, page - file_end);
-            if (end > page && mmap((void *)page, PAGE_UP(end) - page, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED) goto out;
+            if (end > page && sys_mmap(NULL, page, end - page, prot, 0x32, ~0ull, 0) < 0) goto out;
         }
     }
-    im->entry = im->base + h.entry;
-    im->phnum = h.phnum;
-    if (!im->phdrs) im->phdrs = im->base + h.phoff;
     r = 0;
 out:
     close(fd);
@@ -75,7 +112,7 @@ int program_load(const char *path, char **argv, char **envp, struct regs *r) {
     if (*prog.interp && ((e = path_host(-100, prog.interp, 0, linker)) < 0 || (e = load(linker, &ld)) < 0)) return e;
 
     size_t size = 8 << 20;
-    char *stack = mmap(NULL, size + PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    char *stack = mmap((void *)place, size + PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (stack == MAP_FAILED) return -12;
     mprotect(stack, PAGE, PROT_NONE);
     char *top = stack + size + PAGE - 16;
@@ -167,8 +204,8 @@ long program_exec(const char *path, char **argv, char **envp) {
     if (is_run_as(host)) me->caps |= 1 << 6 | 1 << 7;  // CAP_SETGID, CAP_SETUID
     else if (is_run_as(me->exe) && me->uid[1]) me->caps = 0;
     signals_before_exec();
-    execve(opt.engine, out, envp ? envp : none);
-    r = -errno_to_linux(errno);
+    selinux_exec();
+    r = -errno_to_linux(engine_exec(out, envp ? envp : none));
     me->caps = caps;
     free(out);
     return r;

@@ -111,6 +111,7 @@ bool patched_already(uint64_t start, size_t len);
 void patch_forget(uint64_t start, size_t len, bool gone);  // the range is being unmapped, or only written to
 void patch_lock(void);
 void patch_unlock(void);
+void patch_after_fork(void);
 uint32_t *stub_return_address(uint64_t stub);
 
 // cache.c
@@ -125,12 +126,26 @@ void cache_store(struct code *k, int source, uint64_t at, uint64_t pool, size_t 
 bool cache_source(const char *file, struct code *k);
 void cache_clean(void);
 
+// fork.c
+extern const uint64_t place;                         // where memory goes that Android sees or that a child needs; 0: anywhere
+void *keep_new(size_t n);                            // malloc for what a child needs too; filled with zeros
+void *keep_more(void *p, size_t n);
+void keep_free(void *p);
+int engine_exec(char **argv, char **envp);
+void engine_settle(char **argv, char **envp);
+void engine_for(char **argv);                        // boot.c: go on as the build that these Android files need
+pid_t fork_clone(struct thread *t, uint64_t a, uint64_t b, uint64_t d, uint64_t e);
+_Noreturn void fork_arrive(void);
+_Noreturn void fork_continue(struct thread *t, uint64_t tp, int parent, uint64_t a, uint64_t b, uint64_t d, uint64_t e);
+
 // quirks.c
 void quirks_apply(int fd, char *code, uint64_t off, uint64_t len);
 
 // sys_mem.c
 void mem_lock(void);                                 // held across fork
 void mem_unlock(void);
+void mem_after_fork(void);
+void mem_begin(void);
 
 // path.c
 #define P_NOFOLLOW 1
@@ -149,6 +164,7 @@ const char *path_cwd(void);
 int temp_file(const void *data, size_t len);         // an unlinked file with this in it: fd or -errno
 struct mount;
 uint32_t seals_of(int fd);
+bool ashmem_empty(int fd);
 void *map_near(uint64_t start, uint64_t end, size_t len);
 int mount_add(const struct mount *m);
 int mount_remove(const char *at, bool with_children);
@@ -195,6 +211,7 @@ long file_read(struct thread *t, int fd, struct file *f, void *buf, uint64_t len
 long file_write(int fd, struct file *f, const void *buf, uint64_t len);
 void files_after_fork(void);
 long control_write(struct file *f, const char *buf, uint64_t len);
+long control_read(struct file *f, char *buf, uint64_t len);
 void folder_close(void *data);
 
 // mount.c: mounting, loop devices, FUSE
@@ -223,7 +240,7 @@ long net_ioctl(uint32_t cmd, uint64_t arg);
 void network_set(bool up);
 
 // boot.c, main.c
-int boot(int argc, char **argv);
+int boot(const char *root, int argc, char **argv);
 int instance_stop(const char *dir);
 void instance_use(const char *dir);
 bool instance_running(void);
@@ -248,6 +265,8 @@ void binder_after_fork(struct thread *t);
 // signal.c
 void signals_init(void);
 void signals_after_fork(void);
+void signals_after_clone(void);
+void dirs_after_clone(void);
 void signals_before_exec(void);
 void signals_thread_start(struct thread *t);
 bool signals_waiting(struct thread *t);
@@ -261,6 +280,7 @@ struct thread *thread_self(void);
 struct thread *thread_new(void);
 struct thread *thread_find(int tid);
 void thread_only_me(void);                           // after fork
+void threads_hold(bool stop);
 int raise_in(struct thread *t, int sig);
 _Noreturn void thread_exit(struct thread *t, int code);
 long err(long r);                                    // macOS result -> Linux result

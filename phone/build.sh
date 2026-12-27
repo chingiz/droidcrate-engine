@@ -5,10 +5,13 @@
 # - Holding the power button opens the power menu. Without this it calls an assistant, and there is none.
 # droidcrate-camera-app.apk, for Android's camera app: it is made for short screens. On a long one its bar with the
 # button stays small, and the rest is black, above the picture. With this the bar takes the rest.
-# Needs aapt2 and apksigner from the Android SDK's build tools, Java, and rootfs/.
+# droidcrate-ethernet.apk, for older versions of Android itself: Google's images don't expect a phone with a cable, and
+# that is what ours looks like. A list in an overlay replaces all of it, so this is Android's own plus one.
+# droidcrate-clock.apk, for the status bar of older versions, which know nothing of round corners: it moves the clock.
+# Needs aapt2 and apksigner from the Android SDK's build tools, Java, and rootfs-35/.
 set -euo pipefail
 cd "$(dirname "$0")"
-sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}" out="$PWD/../build/phone" system="$PWD/../rootfs/system"
+sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}" out="$PWD/../build/phone" system="$PWD/../rootfs-35/system"
 tools="$(ls -d "$sdk"/build-tools/* | tail -1)"
 export JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
 rm -rf "$out"; mkdir -p "$out"
@@ -16,7 +19,7 @@ rm -rf "$out"; mkdir -p "$out"
 values() {   # values NAME QUALIFIER RESOURCES
   mkdir -p "$out/$1/values$2"; echo "<resources>$3</resources>" > "$out/$1/values$2/values.xml"
 }
-package() {   # package NAME TARGET: from the values
+package() {   # package NAME TARGET [API]: from the values
   cat > "$out/$1.xml" <<END
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.chingiz.droidcrate.${1//-/_}">
     <application android:hasCode="false" />
@@ -24,10 +27,10 @@ package() {   # package NAME TARGET: from the values
 </manifest>
 END
   "$tools/aapt2" compile --dir "$out/$1" -o "$out/$1.zip"
-  "$tools/aapt2" link -I "$system/framework/framework-res.apk" --manifest "$out/$1.xml" --min-sdk-version 35 --target-sdk-version 35 \
+  "$tools/aapt2" link -I "$system/framework/framework-res.apk" --manifest "$out/$1.xml" --min-sdk-version "${3:-35}" --target-sdk-version 35 \
     --version-code 1 --version-name 1 -o "$out/$1.apk" "$out/$1.zip"
   # Android wants a signature, but on its system partition any will do
-  "$tools/apksigner" sign --ks "$out/key" --ks-pass pass:droidcrate --min-sdk-version 35 --v4-signing-enabled false --out "droidcrate-$1.apk" "$out/$1.apk"
+  "$tools/apksigner" sign --ks "$out/key" --ks-pass pass:droidcrate --min-sdk-version "${3:-35}" --v4-signing-enabled false --out "droidcrate-$1.apk" "$out/$1.apk"
   ls -l "droidcrate-$1.apk"
 }
 
@@ -39,3 +42,15 @@ package phone android
 
 values camera-app "" "<dimen name=\"bottom_bar_height_max\">${BAR:-400}dp</dimen>"
 package camera-app com.android.camera2
+
+items() { local i; for i in "$@"; do echo "<item>$i</item>"; done; }
+values ethernet "" "<string-array name=\"networkAttributes\">$(items ethernet,9,9,9,-1,true wifi,1,1,1,-1,true mobile,0,0,0,-1,true mobile_mms,2,0,2,60000,true \
+  mobile_supl,3,0,2,60000,true mobile_hipri,5,0,3,60000,true mobile_fota,10,0,2,60000,true mobile_ims,11,0,2,60000,true mobile_cbs,12,0,2,60000,true \
+  wifi_p2p,13,1,0,-1,true mobile_ia,14,0,2,-1,true mobile_emergency,15,0,2,-1,true)</string-array><string-array name=\"radioAttributes\">$(items 9,1 1,1 0,1)</string-array>"
+package ethernet android 24
+
+clock() { echo "<dimen name=\"status_bar_clock_end_padding\">$1dp</dimen>"; }    # the bar has 8 dp by itself
+values clock "" "$(clock 14)"
+values clock -sw500dp "$(clock 0)"
+values clock -sw600dp "$(clock 2)"
+package clock com.android.systemui 24

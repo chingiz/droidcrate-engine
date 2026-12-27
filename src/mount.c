@@ -28,7 +28,7 @@ long special_open(uint32_t number, uint64_t flags) {
     if (number == 0xae5) return fuse_open(flags);
     int fd = kqueue();
     if (fd < 0) return err(-1);
-    struct loop *l = calloc(1, sizeof *l);
+    struct loop *l = keep_new(sizeof *l);
     l->number = number == 0xaed ? -1 : (int)(number & 0xff);
     return file_add(fd, FILE_LOOP, flags, l) ? fd : -24;
 }
@@ -96,7 +96,7 @@ SYS(mount) {
     if (me->trace) note("mount %s on %s, %s, flags %#llx, %s", from ? from : "", at.guest, type ? type : "", d, options ? options : "");
     if (me->uid[1]) return -1;
     if (me->own_mounts) return 0;  // see unshare
-    if (d & (MS_REMOUNT | MS_KINDS)) return 0;
+    if (d & MS_REMOUNT || (d & MS_KINDS && !(d & MS_BIND))) return 0;
     struct stat s;
     if (lstat(at.host, &s) < 0) return err(-1);
     struct mount m = {0};

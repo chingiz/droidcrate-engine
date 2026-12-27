@@ -61,21 +61,33 @@ static void dir_drop(int fd) {
         if ((*p)->fd == fd) {
             struct dir *d = *p;
             *p = d->next;
-            closedir(d->d);
-            free(d);
+            if (d->d) closedir(d->d);
+            keep_free(d);
             break;
         }
     pthread_mutex_unlock(&dirs_lock);
 }
 
 static struct dir *dir_get(int fd) {
-    for (struct dir *d = dirs; d; d = d->next) if (d->fd == fd) return d;
+    struct dir *known = dirs;
+    while (known && known->fd != fd) known = known->next;
+    if (known && known->d) return known;
     int own = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     DIR *h = own < 0 ? NULL : fdopendir(own);
     if (!h) { int e = errno; if (own >= 0) close(own); errno = e; return NULL; }
-    struct dir *d = calloc(1, sizeof *d);
+    if (known) {  // our parent's
+        known->d = h;
+        rewinddir(h);
+        for (int64_t i = 0; i < known->pos && readdir(h); i++) {}
+        return known;
+    }
+    struct dir *d = keep_new(sizeof *d);
     *d = (struct dir){.fd = fd, .d = h, .next = dirs};
     return dirs = d;
+}
+void dirs_after_clone(void) {  // macOS's part of them stayed behind
+    pthread_mutex_init(&dirs_lock, NULL);
+    for (struct dir *d = dirs; d; d = d->next) { d->d = NULL; d->held = NULL; }
 }
 
 SYS(memfd_create) {
@@ -140,6 +152,7 @@ SYS(lseek) {
 static const struct { const char *name; uint32_t number; bool block; } devices[] = {
     {"null", 0x103, false}, {"zero", 0x105, false}, {"full", 0x107, false}, {"random", 0x108, false}, {"urandom", 0x109, false},
     {"tty", 0x500, false}, {"ptmx", 0x502, false}, {"pts/ptmx", 0x502, false}, {"kmsg", 0x10b, false}, {"fuse", 0xae5, false}, {"loop-control", 0xaed, false},
+    {"ashmem", 0xa3a, false},  // up to Android 11, see fill_dev
 };
 
 // Which device this is (major << 8 | minor), or -1
@@ -161,11 +174,47 @@ static int64_t device_at(const struct place *p, struct owner *o) {
         *o = (struct owner){2000, 5, S_IFCHR | 0620};
         return 0x8800 | atoi(p->guest + 9);
     }
-    for (size_t i = 0; i < sizeof devices / sizeof *devices; i++) if (!strcmp(p->guest + 5, devices[i].name)) {
+    for (size_t i = 0; i < sizeof devices / sizeof *devices; i++) if (!strcmp(p->guest + 5, devices[i].name) && (devices[i].number != 0xa3a || world->api < 31)) {
         *o = (struct owner){0, 0, S_IFCHR | 0666};
         return devices[i].number;
     }
     return -1;
+}
+
+// Shared memory of older versions: each time the device is opened there is a new piece, which is a file like a memfd.
+// It has to look like the device, or libcutils refuses it. Its name is in an attribute.
+static long ashmem_open(void) {
+    int fd = temp_file(NULL, 0);
+    if (fd < 0) return fd;
+    owner_set(fd, NULL, &(struct owner){0, 0, S_IFCHR | 0666});
+    fsetxattr(fd, "ashmem", "", 1, 0, 0);
+    return fd;
+}
+static bool is_ashmem(int fd) { return fgetxattr(fd, "ashmem", NULL, 0, 0, 0) > 0; }
+// Nobody wrote to it, so a private copy is the same as new memory. macOS handles that better, and madvise() can empty it.
+bool ashmem_empty(int fd) {
+    struct stat s;
+    return !fstat(fd, &s) && S_ISREG(s.st_mode) && !s.st_blocks && is_ashmem(fd);
+}
+static long ashmem_ioctl(int fd, uint32_t what, uint64_t arg) {
+    struct stat s;
+    uint32_t seals = seals_of(fd);
+    if (!is_ashmem(fd) || fstat(fd, &s) < 0) return -25;
+    switch (what & 0xff) {
+    case 1: return err(fsetxattr(fd, "ashmem", (char *)arg, strnlen((char *)arg, 255) + 1, 0, 0));
+    case 2: memset((char *)arg, 0, 256); fgetxattr(fd, "ashmem", (char *)arg, 255, 0, 0); return 0;
+    case 3: return err(ftruncate(fd, (off_t)arg));
+    case 4: return s.st_size;
+    case 5:  // what may be mapped from now on: it can only get less
+        if (arg & 2 && seals & 16) return -22;
+        if (!(arg & 2)) { seals |= 24; return err(fsetxattr(fd, "seals", &seals, sizeof seals, 0, 0)); }
+        return 0;
+    case 6: return seals & 16 ? 5 : 7;
+    case 7: case 8: return 0;   // it is never thrown away
+    case 9: return 1;
+    case 10: return 0;
+    }
+    return -22;
 }
 
 static long device_open(uint32_t number, int flags, uint64_t linux_flags) {
@@ -182,6 +231,8 @@ static long device_open(uint32_t number, int flags, uint64_t linux_flags) {
         snprintf(path, sizeof path, "%s/kmsg", opt.run);
         return err(open(path, (flags & ~3) | ((flags & 3) == O_RDONLY ? O_RDONLY : O_RDWR | O_APPEND) | O_CREAT, 0600));
     case 0xaed: case 0xae5: return special_open(number, linux_flags);
+    case 0xa3a: { long fd = ashmem_open(); if (fd >= 0 && !(flags & O_CLOEXEC)) fcntl((int)fd, F_SETFD, 0); return fd; }
+    case 0xa3b: host = "/dev/null"; break;  // xt_qtaguid, which counts each app's network traffic
     }
     if (number >> 8 == 13) return input_open((int)(number & 0xff) - 64, flags);
     if (number >> 8 == 0x88) { snprintf(path, sizeof path, "/dev/ttys%03u", number & 0xff); host = path; }
@@ -213,7 +264,7 @@ SYS(openat) {
         struct stat s;
         if (lstat(p.host, &s) < 0) return err(-1);
         if (!S_ISSOCK(s.st_mode) && !S_ISFIFO(s.st_mode)) return err(open(p.host, flags));
-        struct place *copy = malloc(sizeof *copy);
+        struct place *copy = keep_new(sizeof *copy);
         *copy = p;
         int kq = kqueue();
         return kq < 0 ? err(-1) : file_add(kq, FILE_PATH, c, copy) ? kq : -24;
@@ -361,7 +412,7 @@ SYS(fcntl) {
     UNUSED;
     int fd = (int)a;
     struct file *s = file_at(a);
-    bool real = s && (s->kind == FILE_EVENT || s->kind == FILE_PACKET || s->kind == FILE_FUSE);  // macOS knows whether it blocks
+    bool real = s && (s->kind == FILE_EVENT || s->kind == FILE_PACKET || s->kind == FILE_NETLINK || s->kind == FILE_FUSE);  // macOS knows whether it blocks
     struct lock { int16_t type, whence; int32_t pad; int64_t start, len; int32_t pid; } *l = (void *)c;
     switch (b) {
     case 0: return copied(fd, err(fcntl(fd, F_DUPFD, (int)c)));
@@ -405,7 +456,10 @@ SYS(ppoll) {
     int64_t end = ts ? (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ts->tv_sec * 1000000000 + ts->tv_nsec : 0;
     for (;;) {
         int64_t left = ts ? (end - (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 999999) / 1000000 : -1;
+        // Linux always says when the other side has hung up, macOS only if asked
+        for (uint64_t i = 0; i < b; i++) if (!((struct pollfd *)a)[i].events) ((struct pollfd *)a)[i].events = POLLHUP;
         long r = err(poll((struct pollfd *)a, (nfds_t)b, ts && left < 0 ? 0 : (int)(left > INT32_MAX ? INT32_MAX : left)));
+        for (uint64_t i = 0; i < b; i++) if (((struct pollfd *)a)[i].events == POLLHUP) ((struct pollfd *)a)[i].events = 0;
         for (uint64_t i = 0; r > 0 && i < b; i++) {  // for a pipe whose writer is gone, Linux says POLLIN only while there is data
             struct pollfd *p = &((struct pollfd *)a)[i];
             struct stat s;
@@ -493,7 +547,9 @@ SYS(fstat) {
     }
     if (fstat((int)a, &s) < 0) return err(-1);
     owner_settle((int)a, NULL, &s);
-    stat_out(&s, (void *)b);
+    struct linux_stat *out = (void *)b;
+    stat_out(&s, out);
+    if (S_ISCHR(out->mode) && S_ISREG(s.st_mode) && is_ashmem((int)a)) out->rdev = 0xa3a;
     return 0;
 }
 SYS(newfstatat) {
@@ -527,6 +583,8 @@ SYS(newfstatat) {
     if (lstat(p.host, &s) < 0) return err(-1);
     owner_settle(-1, p.host, &s);
     stat_out(&s, out);
+    struct mount m;
+    if (world->api < 30 && mount_of(p.guest, &m) && !strcmp(m.type, "fuse") && !strcmp(m.at, p.guest)) out->dev = 0x100 + m.id;  // Android waits for this to change
     return 0;
 }
 SYS(statx) {
@@ -629,24 +687,35 @@ static long attribute_name(const char *name, char out[256]) {
     snprintf(out, 256, "linux.%s", name);
     return 0;
 }
+static long label_out(const char *is, void *value, size_t size) {
+    size_t n = strlen(is) + 1;
+    if (size && size < n) return -34;
+    if (size) memcpy(value, is, n);
+    return (long)n;
+}
 static long attribute(uint64_t path, int fd, bool follow, int op, const char *name, void *value, size_t size, int flags) {
     struct place p;
     char full[256];
     const char *file = NULL;
     struct file *special = path ? NULL : file_at((uint64_t)fd);
-    if (special) return op == 0 ? -61 : op == 2 ? 0 : -95;
+    bool label = name && !strcmp(name, "security.selinux");
+    #define UNLABELED (label ? label_out("u:object_r:unlabeled:s0", value, size) : -61)
+    if (special) return op == 0 ? UNLABELED : op == 2 || label ? 0 : -95;
     if (path) {
         struct owner o;
         int r = path_find(AT_LINUX_CWD, (const char *)path, follow ? 0 : P_NOFOLLOW, &p);
         if (r < 0) return r;
-        if (!proc_stat(p.guest, &o)) return op == 0 ? -61 : op == 2 ? 0 : -95;
+        if (!proc_stat(p.guest, &o) || binder_device(p.guest) >= 0) return op == 0 ? UNLABELED : op == 2 || label ? 0 : -95;
         if (op & 1) READONLY(p);
         file = p.host;
     }
     if (op != 2) { long r = attribute_name(name, full); if (r) return r; }
     int no = XATTR_NOFOLLOW;
     switch (op) {
-    case 0: return err(file ? getxattr(file, full, size ? value : NULL, size, 0, no) : fgetxattr(fd, full, size ? value : NULL, size, 0, 0));
+    case 0: {
+        long r = err(file ? getxattr(file, full, size ? value : NULL, size, 0, no) : fgetxattr(fd, full, size ? value : NULL, size, 0, 0));
+        return r == -61 && label && path && !strncmp(p.guest, "/sys/fs/bpf", 11) ? label_out(selinux_bpf(p.guest + 11, full, sizeof full), value, size) : r == -61 ? UNLABELED : r;
+    }
     case 1: flags = (flags & 1 ? XATTR_CREATE : 0) | (flags & 2 ? XATTR_REPLACE : 0);
         return err(file ? setxattr(file, full, value, size, 0, no | flags) : fsetxattr(fd, full, value, size, 0, flags));
     case 3: return err(file ? removexattr(file, full, no) : fremovexattr(fd, full, 0));
@@ -715,7 +784,7 @@ SYS(readlinkat) {
 struct linux_statfs { int64_t type, bsize, blocks, bfree, bavail, files, ffree; int32_t fsid[2]; int64_t namelen, frsize, flags, spare[4]; };
 static long statfs_out(const struct statfs *s, const char *guest, struct linux_statfs *o) {
     static const struct { const char *type; int64_t magic; } kinds[] = {{"tmpfs", 0x01021994}, {"proc", 0x9fa0}, {"sysfs", 0x62656572}, {"cgroup2", 0x63677270},
-        {"fuse", 0x65735546}, {"bpf", 0xcafe4a11}, {"devpts", 0x1cd1}, {"configfs", 0x62656570}, {"tracefs", 0x74726163}, {"binder", 0x6c6f6f70}};
+        {"fuse", 0x65735546}, {"bpf", 0xcafe4a11}, {"devpts", 0x1cd1}, {"configfs", 0x62656570}, {"tracefs", 0x74726163}, {"binder", 0x6c6f6f70}, {"selinuxfs", 0xf97cff8c}};
     struct mount m;
     int64_t magic = 0xef53;
     bool readonly = world->booted, mounted = mount_of(guest, &m);
@@ -877,6 +946,7 @@ SYS(ioctl) {
     if (s && s->kind == FILE_BINDER) return binder_ioctl(t, fd, s, (uint32_t)b, c);
     if ((b >> 8 & 0xff) == 'E') { long r = input_ioctl(fd, (uint32_t)b, c); if (r != -1000) return r; }
     if (b >> 8 == 0x89) { long r = net_ioctl((uint32_t)b, c); if (r != -1000) return r; }
+    if ((b >> 8 & 0xff) == 0x77) return ashmem_ioctl(fd, (uint32_t)b, c);
     if (s) { long r = special_ioctl(fd, s, (uint32_t)b, c); if (r != -1000) return r; }
     struct termios m;
     struct linux_termios *l = (void *)c;
@@ -904,10 +974,12 @@ SYS(ioctl) {
         *(int *)c = atoi(name + strlen("/dev/ttys"));
         return 0;
     }
+    case 0x80045200: *(int *)c = 256; return 0;  // how much randomness there is
     case 0x40045431: return ioctl(fd, TIOCPTYGRANT) < 0 || ioctl(fd, TIOCPTYUNLK) < 0 ? err(-1) : 0;
     case 0x540e: return err(ioctl(fd, TIOCSCTTY, 0));
+    case 0x5411: { int n = 0; socklen_t size = sizeof n; if (getsockopt(fd, SOL_SOCKET, SO_NWRITE, &n, &size) < 0 && ioctl(fd, TIOCOUTQ, &n) < 0) return -25; *(int *)c = n; return 0; }  // not sent yet
     case 0x541b: if (s && s->kind == FILE_PACKET) { *(int *)c = (int)packet_waiting(fd); return 0; } return err(ioctl(fd, FIONREAD, c));
-    case 0x5421: if (s && s->kind != FILE_EVENT && s->kind != FILE_PACKET && s->kind != FILE_FUSE) { s->nonblock = *(int *)c != 0; return 0; } return err(ioctl(fd, FIONBIO, c));
+    case 0x5421: if (s && s->kind != FILE_EVENT && s->kind != FILE_PACKET && s->kind != FILE_NETLINK && s->kind != FILE_FUSE) { s->nonblock = *(int *)c != 0; return 0; } return err(ioctl(fd, FIONBIO, c));
     // Memory to share with devices, which the codecs work with. There are no devices, so it's like a memfd.
     case 0xc0184800: {
         struct { uint64_t len; uint32_t fd, fd_flags; uint64_t heap_flags; } *h = (void *)c;

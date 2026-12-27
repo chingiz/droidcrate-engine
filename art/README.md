@@ -9,7 +9,7 @@ references at 32 bits: a reference is now the lower half of the address, and 0 s
 ```sh
 ./scripts/fetch-art.sh      # Android 15's ART source, about 45 MB, with droidcrate.patch applied
 make -C art                 # builds it with the Android NDK
-make -C art install         # puts it into rootfs/
+make -C art install         # puts it into rootfs-35/
 ./scripts/precompile.py all # compiles Android's own apps and libraries for it
 make -C art patch prebuilt  # after changing art-src/: update droidcrate.patch and prebuilt/
 ```
@@ -28,6 +28,17 @@ make -C art patch prebuilt  # after changing art-src/: update droidcrate.patch a
 - ART works with 16 KB pages, the Mac's, although the rest of this Android has 4 KB pages. Its files can then be
   mapped instead of read, and processes share them.
 - `dex2oat`, which compiles ahead of time, writes boot images with their objects at the moved heap's addresses.
+
+## Android 7.0
+
+`24/` is the same for Android 7.0: `./scripts/fetch-art.sh 24`, then `make -C art/24`, `make -C art/24 patch prebuilt`. That ART is a
+different program in many places, so the patch is one of its own, but the idea is the same: the heap at 2^39, references of
+32 bits, and bit 39 set right before one is used as an address. What else is special:
+
+- It is built with today's compiler. `24/stubs/` has what the C++ library of 2016 still brought along.
+- Its collector is Android 7's own, "concurrent mark sweep".
+- Android 7 keeps the only copy of its own code inside the files that Google compiled. `scripts/get-dex.py` takes it from
+  there, and `scripts/compile-old.py` compiles it again with this ART.
 
 ## Limits
 
