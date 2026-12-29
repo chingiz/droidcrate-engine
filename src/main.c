@@ -59,7 +59,7 @@ _Noreturn void program_run(const char *path, char **argv, char **envp, bool rest
 static void usage(void) {
     puts("Runs an Android arm64 program on macOS, without a VM.\n\n"
          "usage: droidcrate-engine [--root DIR] [--instance DIR] [--trace] PROGRAM [ARGS...]\n"
-         "       droidcrate-engine boot --instance DIR [--root DIR] [--port N] [--size WxH@DPI] [--fps N] [--set androidboot.X=Y] [--trace]\n"
+         "       droidcrate-engine boot --instance DIR [--root DIR] [--port N] [--size WxH@DPI] [--fps N] [--set androidboot.X=Y] [--certificates DIR] [--trace]\n"
          "       droidcrate-engine window DIR [--title T]   show the screen\n"
          "       droidcrate-engine camera DIR [on|off]      let Android's apps use the Mac's camera\n"
          "       droidcrate-engine status DIR   running or not\n"

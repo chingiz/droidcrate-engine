@@ -2,6 +2,7 @@
 //
 // An instance is a folder. `data` in it is Android's /data and is kept. `run` holds what a real machine would
 // have in memory: /dev, /sys, sockets, and the file that all processes share. It is made anew for each start.
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <copyfile.h>
@@ -259,7 +260,12 @@ SYS(reboot) {
     if (me->uid[1]) return -1;
     if (a != 0xfee1dead) return -22;
     if (c == 0 || c == 0x89abcdef) return 0;  // about ctrl-alt-del
-    world->ending = c == 0x1234567 || c == 0xa1b2c3d4 ? 2 : 1;
+    // Linux's 0x1234567 and 0xa1b2c3d4 are restarts, the second one with a destination. These don't exist here; init also asks
+    // for one of them if it can't go on, and would do so again and again.
+    static const char *const nowhere[] = {"bootloader", "recovery", "fastboot", "sideload"};
+    bool again = c == 0x1234567 || c == 0xa1b2c3d4;
+    for (size_t i = 0; c == 0xa1b2c3d4 && d && i < sizeof nowhere / sizeof *nowhere; i++) if (!strncmp((char *)d, nowhere[i], strlen(nowhere[i]))) again = false;
+    world->ending = again ? 1 : 2;
     kill(world->init, SIGKILL);
     for (;;) pause();
 }
@@ -329,8 +335,43 @@ void instance_engine(char **argv) {
     if (!access(copy, X_OK) && !same_engine(copy) && instance_running()) execv(copy, argv);
 }
 
-static void prepare(const char *cmdline, int port) {
-    static const char *const old[] = {"world", "world.args", "dev", "proc", "sys", "tmp", "loop", "sockets", "netlink", "kmsg", "engine.log", "bpf"};
+// Android's list of the certificates that it trusts, plus those in `extra`: a company's network may open HTTPS with one of its
+// own. Their names have to be like Android's, HASH.0. On Android 14 and up the list is in the package of conscrypt, and
+// SYS(mount) puts ours there, once that package is mounted.
+#define TRUSTED "/system/etc/security/cacerts"
+static void trust(const char *extra) {
+    char from[1100], to[1200], path[2200];
+    snprintf(from, sizeof from, "%s" CONSCRYPT "/cacerts", opt.root);
+    if (access(from, F_OK)) snprintf(from, sizeof from, "%s" TRUSTED, opt.root);
+    strlcpy(to, in_run("cacerts"), sizeof to);
+    folder(to, 0, 0, 0755);
+    int added = 0;
+    for (int ours = 0; ours < 2; ours++) {
+        const char *where = ours ? extra : from;
+        DIR *d = opendir(where);
+        if (!d) die("can't read %s: %s", where, strerror(errno));
+        for (struct dirent *e; (e = readdir(d));) {
+            char name[300], copy[1600];
+            if (*e->d_name == '.' || !strchr(e->d_name, '.')) continue;
+            strlcpy(name, e->d_name, sizeof name);
+            snprintf(path, sizeof path, "%s/%s", where, name);
+            for (int n = 0;; n++) {  // different ones may have the same hash, and get the next number
+                snprintf(copy, sizeof copy, "%s/%.*s.%d", to, (int)(strrchr(name, '.') - name), name, n);
+                if (access(copy, F_OK)) break;
+            }
+            if (copyfile(path, copy, NULL, COPYFILE_DATA | (ours ? 0 : COPYFILE_CLONE)) < 0) die("can't copy %s: %s", path, strerror(errno));
+            chmod(copy, 0600);
+            owner_set(-1, copy, &(struct owner){0, 0, 0644 | S_IFREG});
+            added += ours;
+        }
+        closedir(d);
+    }
+    mounted(TRUSTED, to, "tmpfs", "tmpfs");
+    fprintf(stderr, "droidcrate-engine: Android also trusts %d certificate%s of %s\n", added, added == 1 ? "" : "s", extra);
+}
+
+static void prepare(const char *cmdline, int port, const char *certificates) {
+    static const char *const old[] = {"world", "world.args", "dev", "proc", "sys", "tmp", "loop", "sockets", "netlink", "kmsg", "engine.log", "bpf", "cacerts"};
     char path[1100];
     mkdir(opt.run, 0700);
     for (size_t i = 0; i < sizeof old / sizeof *old; i++) {  // what an earlier start left behind
@@ -365,6 +406,7 @@ static void prepare(const char *cmdline, int port) {
     static const char *const more[] = {"mnt/vendor", "mnt/product", "mnt/user", "mnt/pass_through", "mnt/runtime", "mnt/media_rw", "mnt/installer", "mnt/androidwritable"};
     for (size_t i = 0; i < sizeof more / sizeof *more; i++) folder(in_run("tmp/%s", more[i]), 0, 0, 0755);
     mounted("/data", data, "ext4", "/dev/block/data");
+    if (certificates) trust(certificates);
     if (world->api < 31) goto done;  // those get them from versions/*/init.droidcrate.rc
     // Android's init reads the properties of its first stage from here, before everybody else's.
     for (const char *p = "system/etc/ramdisk/", *s = p; (s = strchr(s, '/')); s++) folder(in_run("tmp/second_stage_resources/%.*s", (int)(s - p), p), 0, 0, 0755);
@@ -382,7 +424,7 @@ done:
 }
 
 int boot(const char *root, int argc, char **argv) {
-    const char *dir = NULL, *only = "", *extra[32];
+    const char *dir = NULL, *only = "", *extra[32], *certificates = NULL;
     int port = 5650, width = 1080, height = 2400, dpi = 420, fps = 30, more = 0;
     for (int i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--instance") && i + 1 < argc) dir = argv[++i];
@@ -390,6 +432,7 @@ int boot(const char *root, int argc, char **argv) {
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) { if (sscanf(argv[++i], "%dx%d@%d", &width, &height, &dpi) < 2) die("--size is WIDTHxHEIGHT@DPI"); }
         else if (!strcmp(argv[i], "--fps") && i + 1 < argc) fps = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--set") && i + 1 < argc && more < 30) extra[more++] = argv[++i];
+        else if (!strcmp(argv[i], "--certificates") && i + 1 < argc) certificates = argv[++i];
         else if (!strcmp(argv[i], "--trace")) opt.trace = 1;
         else if (!strcmp(argv[i], "--trace-only") && i + 1 < argc) only = argv[++i];
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
@@ -400,7 +443,11 @@ int boot(const char *root, int argc, char **argv) {
     if (!realpath(root, opt.root) || strlen(opt.root) > 700) die("no Android files at %s", root);
     mkdir(dir, 0700);
     instance_use(dir);
-    if (claim() < 0) die("%s is already running", instance);
+    for (int i = 0; claim() < 0; i++) {  // after a restart, the last processes of the old Android may take a moment to go
+        if (!getenv("DROIDCRATE_AGAIN") || i > 1000) die("%s is already running", instance);
+        usleep(10000);
+    }
+    unsetenv("DROIDCRATE_AGAIN");
     engine_for(argv - 2);
     own_engine(argv - 2);
     int api = api_of(opt.root);
@@ -429,7 +476,7 @@ int boot(const char *root, int argc, char **argv) {
     }
     for (int i = 2; i < n; i++) { strlcat(cmdline, words[i], sizeof cmdline); strlcat(cmdline, i + 1 < n ? " " : "\n", sizeof cmdline); }
     {
-        prepare(cmdline, port);
+        prepare(cmdline, port, certificates);
         strlcpy(world->trace_name, only, sizeof world->trace_name);
         world->width = width;
         world->height = height;
@@ -470,6 +517,7 @@ int boot(const char *root, int argc, char **argv) {
         }
         if (ending == 2) return 0;
         fprintf(stderr, "droidcrate-engine: Android asked for a restart\n");
+        setenv("DROIDCRATE_AGAIN", "1", 1);
         execv(opt.engine, argv - 2);  // the same command again
         return 1;
     }

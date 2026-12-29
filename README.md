@@ -56,6 +56,7 @@ adb connect 127.0.0.1:5650
 adb -s 127.0.0.1:5650 install app.apk
 ./build/droidcrate-engine --instance ~/my-android sh                  # a root shell inside
 ./build/droidcrate-engine --instance ~/my-android ip link set eth0 down   # take it offline
+./build/droidcrate-engine boot --instance ~/my-android --certificates ~/my-cas   # it also trusts the authorities in ~/my-cas
 ./build/droidcrate-engine camera ~/my-android on                      # apps see what the Mac's camera sees; or off
 ./build/droidcrate-engine status ~/my-android                         # does it run?
 ./build/droidcrate-engine stop ~/my-android
@@ -107,7 +108,7 @@ Android 12 to 14 run with the newer runtime of Android 15. On phones Google upda
 the one of Android 15 is made for all of them. So their setup downloads Android 15 as well, if it isn't there.
 
 Android 7.0 is as Google left it in 2017: its WebView is version 52, and it doesn't know the certificate authority of Let's
-Encrypt, so apps can't open sites that use it. Its own H.264 encoder crashes; VP8 works.
+Encrypt, so apps can't open sites that use it (`boot --certificates` can add it). Its own H.264 encoder crashes; VP8 works.
 
 Android 10 and 11 are as they were in 2019 and 2021, with WebView 74 and 83. In Android 10, `am start -W` never returns for an
 activity that ends at once, and an app that is installed in the first second or two after the start waits forever for a service
@@ -142,6 +143,9 @@ An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code
 - `src/socket.c` and `src/netlink.c`: sockets are the Mac's, so Android uses the Mac's network directly. It sees
   one Ethernet card. Its name server is `src/names.c`, which asks macOS's own resolver, so a VPN's rules count. Android's
   `localhost` is the Mac's, and so is its own address 10.0.2.2, which means the Mac on Google's emulator too.
+- `boot --certificates DIR` lets Android trust more authorities than its own. The files are PEM, named like Android's: the
+  number that `openssl x509 -subject_hash_old` prints, and `.0`. `src/boot.c` makes a list of both for each start, and shows
+  it in place of `/system/etc/security/cacerts`, and on Android 14 and up of conscrypt's. `rootfs-35/` and the like stay as they are.
 - `src/bpf.c` accepts Android's network filters and stores their tables, but never runs them.
 - `src/quirks.c` lists the functions in Android's files that are replaced by a fixed answer.
 - `drivers/` has what a phone maker adds to Android: drivers for the screen (`display.cpp`), for graphics memory (`gralloc.c`,
@@ -254,7 +258,7 @@ The linked list shows what the moved heap costs: one more instruction per step.
 - Programs that aren't position-independent can't run, because macOS doesn't allow their addresses.
 - Network filters don't run: data limits, blocking single apps and VPN rules have no effect. `DnsResolver`, a newer
   way to look up names, fails; the usual one works. `ping` doesn't work.
-- "Restart" in Android's power menu turns it off, and "Power off" restarts it.
+- On Android 11, "Power off" in the power menu hangs: init checks its disks then and waits forever for the last one.
 - Every app can see and change all files on shared storage, and see that other apps' folders exist. File systems that apps
   provide themselves (`StorageManager.openProxyFileDescriptor`) aren't supported.
 - `inotify` never reports anything. Signals above 31 to other processes are ignored. Threads can't have file tables of their own.
@@ -306,11 +310,11 @@ their licenses and are never committed.
 ## Release
 
 ```sh
-echo 0.4.1 > VERSION
-scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.4.1-arm64.tar.gz
+echo 0.4.2 > VERSION
+scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.4.2-arm64.tar.gz
 scripts/dist.sh "Developer ID Application: NAME (TEAM)" PROFILE   # the same, signed and notarized by Apple
 ```
 
-Upload it as release `v0.4.1` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
+Upload it as release `v0.4.2` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
 a login saved by `xcrun notarytool store-credentials PROFILE`. The first signed version also needs `ENGINE_TEAM` in droidcrate,
 and the note about signing taken out of `dist/README.md`.

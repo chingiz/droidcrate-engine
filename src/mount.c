@@ -147,6 +147,13 @@ SYS(mount) {
         if (!strncmp(at.guest, "/apex/", 6) || !strncmp(at.guest, "/bootstrap-apex/", 16)) {
             if (!apex_folder(at.guest, m.from)) return -2;
             m.image = true;
+            r = mount_add(&m);
+            size_t n = strlen(CONSCRYPT);
+            if (r || strncmp(at.guest, CONSCRYPT, n) || (at.guest[n] && at.guest[n] != '@')) return r;
+            snprintf(m.from, sizeof m.from, "%s/cacerts", opt.run);  // see trust() in boot.c
+            if (access(m.from, F_OK) || strlcat(m.at, "/cacerts", sizeof m.at) >= sizeof m.at) return 0;
+            strlcpy(m.type, "tmpfs", sizeof m.type);
+            strlcpy(m.device, "tmpfs", sizeof m.device);
             return mount_add(&m);
         }
         return -6;

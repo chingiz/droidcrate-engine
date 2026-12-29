@@ -257,6 +257,7 @@ int window(const char *dir, const char *title);      // window.c
 int camera(const char *dir, const char *what);       // camera.c
 void camera_create(void);
 void camera_boot(void);
+#define CONSCRYPT "/apex/com.android.conscrypt"
 void names_start(void);
 _Noreturn void program_run(const char *path, char **argv, char **envp, bool restarted);
 

@@ -18,10 +18,14 @@ sh_() { within 20 adb -s "$serial" shell "$@"; }
 
 make -s || exit 1
 if [[ -d "$out/a" ]]; then "$engine" stop "$out/a" >/dev/null; fi
-rm -rf "$out"; mkdir -p "$out/classes" "$out/a"
+rm -rf "$out"; mkdir -p "$out/classes" "$out/a" "$out/ca"
+# An authority that Android has to trust besides its own
+"$JAVA_HOME/bin/keytool" -genkeypair -keystore "$out/ca.key" -storepass testtest -alias ca -keyalg RSA -dname CN=authority -ext bc=ca:true >/dev/null 2>&1
+"$JAVA_HOME/bin/keytool" -exportcert -rfc -keystore "$out/ca.key" -storepass testtest -alias ca 2>/dev/null >"$out/ca.pem"
+authority="$(/usr/bin/openssl x509 -in "$out/ca.pem" -noout -subject_hash_old).0"; cp "$out/ca.pem" "$out/ca/$authority"
 # Not allowed to ask DNS servers itself, as on some VPNs: names have to come from macOS (src/names.c).
 sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip "*:53"))' \
-  "$engine" boot --instance "$out/a" --root "$root" --port "$port" >"$out/boot.log" 2>&1 &
+  "$engine" boot --instance "$out/a" --root "$root" --port "$port" --certificates "$out/ca" >"$out/boot.log" 2>&1 &
 trap '"$engine" stop "$out/a" >/dev/null' EXIT
 
 "$JAVA_HOME/bin/javac" --release 17 -nowarn -cp "$jar" -d "$out/classes" tests/camera/*.java 2>&1 | grep -v "^Note"
@@ -51,6 +55,10 @@ grep -q "^done" "$out/log.txt" || { echo "FAIL  it didn't get to the end"; sh_ l
 if [[ -z "$services" ]]; then true
 elif diff tests/expected/services.txt "$out/services.txt" >"$out/services.diff"; then echo "ok    a service and its clients"
 else echo "FAIL  a service and its clients"; head -20 "$out/services.diff"; fi | tee -a "$out/log.txt"
+lists=/system/etc/security/cacerts; (( api < 34 )) || lists="$lists /apex/com.android.conscrypt/cacerts"
+if [[ "$(sh_ "for d in $lists; do cmp \$d/$authority - </dev/null 2>&1 | grep -c EOF; ls \$d | wc -l; done" | tr -d ' ' | sort -u | wc -l)" -eq 2 ]] \
+  && [[ "$(sh_ "ls /system/etc/security/cacerts | wc -l")" -eq $(($(ls "$root"/system/etc/security/cacerts | wc -l) + 1)) ]]; then echo "ok    an authority besides Android's own"
+else echo "FAIL  an authority besides Android's own"; fi | tee -a "$out/log.txt"
 pages="" bad=""    # Android's Settings asks for more of the phone than any app
 for page in "" DISPLAY_ INTERNAL_STORAGE_ APPLICATION_ SOUND_ LOCATION_SOURCE_ DEVICE_INFO_ DATE_; do
   pages="$pages am start -a android.settings.${page}SETTINGS >/dev/null; sleep 1.2;"

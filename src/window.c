@@ -11,6 +11,7 @@
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <math.h>
 #include <poll.h>
 #include <spawn.h>
@@ -187,20 +188,45 @@ static int driver_connect(void) {
     return -1;
 }
 
+// Android restarts within the process that started it, so the window can wait for it. If it ends, the window does, too.
+static int keeper;                       // that process
+static bool here(void) { return world->init && !kill(world->init, 0); }
+static bool comes_back(void) {
+    char name[64];
+    return world->ending == 1 && keeper && proc_name(keeper, name, sizeof name) > 0;
+}
+static void is_away(void *unused) { show(NULL); frame_say("Restarting\xe2\x80\xa6"); }
+static void is_back(void *unused);
+static void meet(void) {                 // the Android that runs now; what all its processes share is in a new file each time
+    world_open(opt.run, NULL);
+    struct proc *init = proc_find(world->init);
+    keeper = init ? init->parent : 0;
+    proc_gone(getpid());                 // Android has no business with this process
+}
+
 static void *pictures(void *unused) {
     struct { ino_t ino; dev_t dev; void *at; size_t size; } known[8] = {0};  // Android uses the same few buffers again and again
     int s = -1, next = 0, old = 0;
     double asked = 0;
-    bool news = false;
+    bool news = false, away = false;
     for (;;) {
         if (!wanted || s < 0) {
             if (s >= 0) close(s);
             s = -1;
             if (wanted) s = driver_connect();
             if (s < 0) {
-                if (!world->init || kill(world->init, 0)) exit(0);  // Android is gone
+                if (!here()) {
+                    if (!comes_back()) exit(0);
+                    if (!away) dispatch_async_f(dispatch_get_main_queue(), NULL, is_away);
+                    away = true;
+                }
                 usleep(100000);
                 continue;
+            }
+            if (!here()) {
+                meet();
+                dispatch_async_f(dispatch_get_main_queue(), NULL, is_back);
+                away = false;
             }
             tell("service call SurfaceFlinger 1004");  // draw everything again: otherwise it waits for something to change
             news = true;
@@ -250,6 +276,10 @@ static void *pictures(void *unused) {
 // ---- fingers and keys ----------------------------------------------------------------------------------------
 
 static int devices[INPUT_DEVICES] = {-1, -1};
+static void is_back(void *unused) {
+    for (int i = 0; i < INPUT_DEVICES; i++) { if (devices[i] >= 0) close(devices[i]); devices[i] = -1; }
+    frame_say(NULL);
+}
 static void events(int device, const int (*list)[3], int n) {
     struct input_event e[16];
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);  // what Android calls CLOCK_MONOTONIC
@@ -559,8 +589,7 @@ int window(const char *dir, const char *title) {
     if (!title) title = strrchr(folder_, '/') + 1;
     strlcpy(name_, title, sizeof name_);
     for (char *c = name_; (c = strpbrk(c, ":/"));) *c = ' ';  // for file names
-    world_open(opt.run, NULL);
-    proc_gone(getpid());  // Android has no business with this process
+    meet();
     phone.width = world->width;
     phone.height = world->height;
     phone.dpi = world->dpi;
