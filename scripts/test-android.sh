@@ -19,7 +19,9 @@ sh_() { within 20 adb -s "$serial" shell "$@"; }
 make -s || exit 1
 if [[ -d "$out/a" ]]; then "$engine" stop "$out/a" >/dev/null; fi
 rm -rf "$out"; mkdir -p "$out/classes" "$out/a"
-"$engine" boot --instance "$out/a" --root "$root" --port "$port" >"$out/boot.log" 2>&1 &
+# Not allowed to ask DNS servers itself, as on some VPNs: names have to come from macOS (src/names.c).
+sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip "*:53"))' \
+  "$engine" boot --instance "$out/a" --root "$root" --port "$port" >"$out/boot.log" 2>&1 &
 trap '"$engine" stop "$out/a" >/dev/null' EXIT
 
 "$JAVA_HOME/bin/javac" --release 17 -nowarn -cp "$jar" -d "$out/classes" tests/camera/*.java 2>&1 | grep -v "^Note"

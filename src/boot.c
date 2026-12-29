@@ -97,7 +97,7 @@ static void fill_ipconfig(const char *cmdline) {
     text(&o, "gateway");
     number(&o, 1); text(&o, "0.0.0.0"); number(&o, 0);  // to everywhere. The other versions know that by themselves, 12 crashes.
     number(&o, 1); text(&o, "10.0.2.1");
-    if (!option(cmdline, "dns", value)) strlcpy(value, "10.0.2.3", sizeof value);  // see name_server() in socket.c
+    if (!option(cmdline, "dns", value)) strlcpy(value, "10.0.2.3", sizeof value);  // see names.c
     for (char *rest = value, *one; (one = strsep(&rest, ","));) if (*one) { text(&o, "dns"); text(&o, one); }
     text(&o, "proxySettings");
     if (option(cmdline, "pac", value)) { text(&o, "PAC"); text(&o, "proxyPac"); text(&o, value); }
@@ -458,6 +458,7 @@ int boot(const char *root, int argc, char **argv) {
             program_run(init, args, old ? bare : env, false);
         }
         camera_boot();
+        names_start();  // has threads, so after the last fork
         int status = 0;
         while (waitpid(pid, &status, 0) != pid) if (asked) { kill(pid, SIGKILL); }
         int ending = world->ending;

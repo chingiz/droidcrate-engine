@@ -140,7 +140,7 @@ An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code
 - `src/mount.c` remembers mounts as "this Android path shows that folder", and `src/path.c` follows them.
   Apexes, Android's packages of system files, are used unpacked. `src/proc.c` makes up `/proc`, `/sys` and control groups.
 - `src/socket.c` and `src/netlink.c`: sockets are the Mac's, so Android uses the Mac's network directly. It sees
-  one Ethernet card. Name lookups go to the first IPv4 name server in the Mac's `/etc/resolv.conf`. Android's
+  one Ethernet card. Its name server is `src/names.c`, which asks macOS's own resolver, so a VPN's rules count. Android's
   `localhost` is the Mac's, and so is its own address 10.0.2.2, which means the Mac on Google's emulator too.
 - `src/bpf.c` accepts Android's network filters and stores their tables, but never runs them.
 - `src/quirks.c` lists the functions in Android's files that are replaced by a fixed answer.
@@ -253,7 +253,8 @@ The linked list shows what the moved heap costs: one more instruction per step.
   be traced by its parent, as anti-tamper code does, but nobody can trace it. System call filters of apps have no effect.
 - Programs that aren't position-independent can't run, because macOS doesn't allow their addresses.
 - Network filters don't run: data limits, blocking single apps and VPN rules have no effect. `DnsResolver`, a newer
-  way to look up names, fails; the usual one works. `ping` doesn't work. Only IPv4 name servers are used.
+  way to look up names, fails; the usual one works. `ping` doesn't work.
+- "Restart" in Android's power menu turns it off, and "Power off" restarts it.
 - Every app can see and change all files on shared storage, and see that other apps' folders exist. File systems that apps
   provide themselves (`StorageManager.openProxyFileDescriptor`) aren't supported.
 - `inotify` never reports anything. Signals above 31 to other processes are ignored. Threads can't have file tables of their own.
@@ -305,11 +306,11 @@ their licenses and are never committed.
 ## Release
 
 ```sh
-echo 0.4.0 > VERSION
-scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.4.0-arm64.tar.gz
+echo 0.4.1 > VERSION
+scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.4.1-arm64.tar.gz
 scripts/dist.sh "Developer ID Application: NAME (TEAM)" PROFILE   # the same, signed and notarized by Apple
 ```
 
-Upload it as release `v0.4.0` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
+Upload it as release `v0.4.1` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
 a login saved by `xcrun notarytool store-credentials PROFILE`. The first signed version also needs `ENGINE_TEAM` in droidcrate,
 and the note about signing taken out of `dist/README.md`.

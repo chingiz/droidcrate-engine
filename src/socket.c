@@ -214,7 +214,7 @@ static int sendmsg_to(int fd, const struct sockaddr *a, socklen_t n) {
 // ---- other addresses -------------------------------------------------------------------------------
 
 static int family_in(int f) { return f == 10 ? AF_INET6 : f == 2 ? AF_INET : f == 1 ? AF_UNIX : f == 0 ? AF_UNSPEC : -1; }
-// Android asks its name server at DNS_AT (see boot.c). The answers come from the one the Mac uses at the moment.
+// Android asks its name server at DNS_AT, and names.c answers. Without `boot` there is none: then it's the Mac's first one.
 #define DNS_AT 0x0302000au  // 10.0.2.3
 static uint32_t name_server(void) {
     static _Atomic uint32_t last;
@@ -251,7 +251,12 @@ static long inet_in(const void *a, uint64_t len, struct sockaddr_storage *o, soc
     struct sockaddr_in6 *six = (void *)o;
     uint32_t *four = f == 2 ? &i->sin_addr.s_addr : IN6_IS_ADDR_V4MAPPED(&six->sin6_addr) ? &six->sin6_addr.__u6_addr.__u6_addr32[3] : NULL;  // Java's sockets are all IPv6
     if (!four) return 0;
-    if (*four == DNS_AT && i->sin_port == htons(53)) *four = name_server();
+    if (*four == DNS_AT && world->name_port) {  // the rest of its ports, too: that address may be somebody else's on the Mac's network
+        *four = htonl(INADDR_LOOPBACK);
+        if (i->sin_port == htons(53)) i->sin_port = world->name_port;
+    } else if (*four == DNS_AT && i->sin_port == htons(53)) {
+        *four = name_server();
+    }
     // Android's own address, which macOS doesn't know. For the emulator it means the Mac, and that's the same here.
     if (*four && *four == world->net_address) *four = htonl(INADDR_LOOPBACK);
     return 0;
@@ -268,7 +273,13 @@ static uint32_t addr_out(const struct sockaddr_storage *a, socklen_t n, void *ou
     memcpy(out, a, n);
     *(uint16_t *)out = a->ss_family == AF_INET6 ? 10 : 2;
     struct sockaddr_in *i = out;
-    if (a->ss_family == AF_INET && i->sin_port == htons(53) && i->sin_addr.s_addr == name_server()) i->sin_addr.s_addr = DNS_AT;
+    struct sockaddr_in6 *six = out;
+    uint32_t *four = a->ss_family == AF_INET ? &i->sin_addr.s_addr : a->ss_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&six->sin6_addr) ? &six->sin6_addr.__u6_addr.__u6_addr32[3] : NULL;
+    if (!four) return n;
+    if (world->name_port ? i->sin_port == world->name_port && *four == htonl(INADDR_LOOPBACK) : i->sin_port == htons(53) && *four == name_server()) {
+        *four = DNS_AT;
+        i->sin_port = htons(53);
+    }
     return n;
 }
 static void name_out(const struct sockaddr_storage *a, socklen_t n, void *to, uint32_t *len) {

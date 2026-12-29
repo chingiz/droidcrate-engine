@@ -61,6 +61,7 @@ struct world {
     bool net_down;               // the network, see netlink.c
     uint8_t net_prefix;
     uint32_t net_address;
+    _Atomic uint16_t name_port;  // where Android's name server listens on the Mac, see names.c; in the network's byte order
     _Atomic uint32_t lock;
     _Atomic uint32_t changes;    // odd while the mounts are being changed
     _Atomic uint32_t mounts_n, next_id, next_file, next_ns;
