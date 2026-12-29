@@ -37,6 +37,86 @@ index e5b8787..823e422 100644
  	}
  }
  
+diff --git a/src/Device/Context.cpp b/src/Device/Context.cpp
+index 57e6670..5c6c109 100644
+--- a/src/Device/Context.cpp
++++ b/src/Device/Context.cpp
+@@ -173,11 +173,13 @@ Inputs::Inputs(const VkPipelineVertexInputStateCreateInfo *vertexInputState)
+ 	// when considering attributes. TODO: unfuse buffers from attributes in backend, is old GL model.
+ 	uint32_t vertexStrides[MAX_VERTEX_INPUT_BINDINGS];
+ 	uint32_t instanceStrides[MAX_VERTEX_INPUT_BINDINGS];
++	bool perInstance[MAX_VERTEX_INPUT_BINDINGS] = {};
+ 	for(uint32_t i = 0; i < vertexInputState->vertexBindingDescriptionCount; i++)
+ 	{
+ 		auto const &desc = vertexInputState->pVertexBindingDescriptions[i];
+ 		vertexStrides[desc.binding] = desc.inputRate == VK_VERTEX_INPUT_RATE_VERTEX ? desc.stride : 0;
+ 		instanceStrides[desc.binding] = desc.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE ? desc.stride : 0;
++		perInstance[desc.binding] = desc.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE;
+ 	}
+ 
+ 	for(uint32_t i = 0; i < vertexInputState->vertexAttributeDescriptionCount; i++)
+@@ -189,6 +191,7 @@ Inputs::Inputs(const VkPipelineVertexInputStateCreateInfo *vertexInputState)
+ 		input.binding = desc.binding;
+ 		input.vertexStride = vertexStrides[desc.binding];
+ 		input.instanceStride = instanceStrides[desc.binding];
++		input.perInstance = perInstance[desc.binding];
+ 	}
+ }
+ 
+@@ -201,7 +204,7 @@ void Inputs::updateDescriptorSets(const DescriptorSet::Array &dso,
+ 	descriptorDynamicOffsets = ddo;
+ }
+ 
+-void Inputs::bindVertexInputs(int firstInstance)
++void Inputs::bindVertexInputs(int firstInstance, bool dynamicStride)
+ {
+ 	for(uint32_t i = 0; i < MAX_VERTEX_INPUT_BINDINGS; i++)
+ 	{
+@@ -209,6 +212,10 @@ void Inputs::bindVertexInputs(int firstInstance)
+ 		if(attrib.format != VK_FORMAT_UNDEFINED)
+ 		{
+ 			const auto &vertexInput = vertexInputBindings[attrib.binding];
++			if(dynamicStride && attrib.perInstance)
++			{
++				attrib.instanceStride = static_cast<unsigned int>(vertexInput.stride);
++			}
+ 			VkDeviceSize offset = attrib.offset + vertexInput.offset +
+ 			                      attrib.instanceStride * firstInstance;
+ 			attrib.buffer = vertexInput.buffer ? vertexInput.buffer->getOffsetPointer(offset) : nullptr;
+@@ -343,7 +350,7 @@ GraphicsState::DynamicStateFlags GraphicsState::ParseDynamicStateFlags(const VkP
+ VkDeviceSize Inputs::getVertexStride(uint32_t i, bool dynamicVertexStride) const
+ {
+ 	auto &attrib = stream[i];
+-	if(attrib.format != VK_FORMAT_UNDEFINED)
++	if(attrib.format != VK_FORMAT_UNDEFINED && !attrib.perInstance)  // those are the same for all vertices
+ 	{
+ 		if(dynamicVertexStride)
+ 		{
+diff --git a/src/Device/Context.hpp b/src/Device/Context.hpp
+index 17ed488..fcf7836 100644
+--- a/src/Device/Context.hpp
++++ b/src/Device/Context.hpp
+@@ -74,7 +74,7 @@ struct Inputs
+ 	inline const DescriptorSet::DynamicOffsets &getDescriptorDynamicOffsets() const { return descriptorDynamicOffsets; }
+ 	inline const sw::Stream &getStream(uint32_t i) const { return stream[i]; }
+ 
+-	void bindVertexInputs(int firstInstance);
++	void bindVertexInputs(int firstInstance, bool dynamicStride);
+ 	void setVertexInputBinding(const VertexInputBinding vertexInputBindings[]);
+ 	void advanceInstanceAttributes();
+ 	VkDeviceSize getVertexStride(uint32_t i, bool dynamicVertexStride) const;
+diff --git a/src/Device/Stream.hpp b/src/Device/Stream.hpp
+index 1004080..1f16e30 100644
+--- a/src/Device/Stream.hpp
++++ b/src/Device/Stream.hpp
+@@ -25,6 +25,7 @@ struct Stream
+ 	unsigned int robustnessSize = 0;
+ 	unsigned int vertexStride = 0;
+ 	unsigned int instanceStride = 0;
++	bool perInstance = false;
+ 	VkFormat format = VK_FORMAT_UNDEFINED;
+ 	unsigned int offset = 0;
+ 	unsigned int binding = 0;
 diff --git a/src/OpenGL/common/Image.hpp b/src/OpenGL/common/Image.hpp
 index d0cec58..da32643 100644
 --- a/src/OpenGL/common/Image.hpp
@@ -307,6 +387,19 @@ index d6d001c..9ad93ca 100644
  	private:
  		sw::Resource *resource;
  
+diff --git a/src/Vulkan/VkCommandBuffer.cpp b/src/Vulkan/VkCommandBuffer.cpp
+index 19e6018..518f612 100644
+--- a/src/Vulkan/VkCommandBuffer.cpp
++++ b/src/Vulkan/VkCommandBuffer.cpp
+@@ -889,7 +889,7 @@ public:
+ 		                            pipelineState.descriptorSets,
+ 		                            pipelineState.descriptorDynamicOffsets);
+ 		inputs.setVertexInputBinding(executionState.vertexInputBindings);
+-		inputs.bindVertexInputs(firstInstance);
++		inputs.bindVertexInputs(firstInstance, pipeline->hasDynamicVertexStride());
+ 
+ 		vk::IndexBuffer &indexBuffer = pipeline->getIndexBuffer();
+ 		indexBuffer.setIndexBufferBinding(executionState.indexBufferBinding, executionState.indexType);
 diff --git a/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp b/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp
 index 3efbafd..47cec56 100644
 --- a/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp
@@ -372,6 +465,18 @@ index 5817d13..3ad2a67 100644
 +	properties.queueCount = 2;  // what Android's own drawing asks for
  	properties.queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
  	properties.timestampValidBits = 64;
+ 
+diff --git a/src/Vulkan/VkPipeline.hpp b/src/Vulkan/VkPipeline.hpp
+index 5da734d..64c0eae 100644
+--- a/src/Vulkan/VkPipeline.hpp
++++ b/src/Vulkan/VkPipeline.hpp
+@@ -96,6 +96,7 @@ public:
+ 	VkResult compileShaders(const VkAllocationCallbacks *pAllocator, const VkGraphicsPipelineCreateInfo *pCreateInfo, PipelineCache *pipelineCache);
+ 
+ 	const GraphicsState getState(const DynamicState &ds) const { return state.combineStates(ds); }
++	bool hasDynamicVertexStride() const { return state.hasDynamicVertexStride(); }
+ 
+ 	void getIndexBuffers(const vk::DynamicState &dynamicState, uint32_t count, uint32_t first, bool indexed, std::vector<std::pair<uint32_t, void *>> *indexBuffers) const;
  
 diff --git a/src/Vulkan/VkSemaphore.cpp b/src/Vulkan/VkSemaphore.cpp
 index bb61a3d..9192d35 100644

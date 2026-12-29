@@ -17,8 +17,7 @@ then `boot --root rootfs-N`. Android 12 to 14 use the runtime of Android 15, and
 `scripts/google.sh` adds microG, the open replacement for Google Play services (113 MB); start Android with
 `boot --root rootfs-35-google` to use it.
 
-This version isn't signed by Apple yet. If you downloaded it with a browser, macOS warns about it; `droidcrate up`
-installs it without that, and checks that it is the right file.
+The program is signed by its author and was checked by Apple (notarized), so macOS opens it without a warning.
 
 It is free for personal use, see the [license](LICENSE). Some parts are other people's work under their own licenses:
 [THIRD-PARTY.md](THIRD-PARTY.md). The source is at [github.com/chingiz/droidcrate-engine](https://github.com/chingiz/droidcrate-engine).

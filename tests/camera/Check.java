@@ -32,6 +32,7 @@ public class Check extends Activity {
             try { internet(); } catch (Throwable t) { say("internet", false, Log.getStackTraceString(t)); }
             if (cameras()) for (String id : new String[] {"0", "1"}) try { camera(id); } catch (Throwable t) { say("camera " + id, false, Log.getStackTraceString(t)); }
             try { video(); } catch (Throwable t) { say("video", false, Log.getStackTraceString(t)); }
+            if (android.os.Build.VERSION.SDK_INT >= 29) try { int n = Shapes.wrong(); say("many shapes at once", n < 1500, n + " wrong pixels"); } catch (Throwable t) { say("many shapes at once", false, Log.getStackTraceString(t)); }
             try { colors(); } catch (Throwable t) { say("colors", false, Log.getStackTraceString(t)); }
             Log.i("dcecheck", "done");
         }).start();

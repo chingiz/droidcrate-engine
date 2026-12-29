@@ -26,6 +26,7 @@ if [[ -n "$profile" ]]; then
   ditto -c -k "$top/bin" "$out/notarize.zip"
   xcrun notarytool submit "$out/notarize.zip" --keychain-profile "$profile" --wait | tee "$out/notarize.log"
   grep -q "status: Accepted" "$out/notarize.log" || { echo "Apple didn't accept it: xcrun notarytool log ID --keychain-profile $profile" >&2; exit 1; }
+  xcrun stapler staple -q "$top/bin/droidcrate.app"    # so that a Mac without internet knows it, too; programs alone can't carry that
 fi
 
 cp LICENSE THIRD-PARTY.md VERSION dist/README.md "$top/"

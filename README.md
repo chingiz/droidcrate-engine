@@ -150,7 +150,8 @@ An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code
 - `src/quirks.c` lists the functions in Android's files that are replaced by a fixed answer.
 - `drivers/` has what a phone maker adds to Android: drivers for the screen (`display.cpp`), for graphics memory (`gralloc.c`,
   `mapper.c`) and for drawing. The last one is Google's SwiftShader, a Vulkan that draws with the CPU; its shaders avoid
-  register x18, which macOS clears at every context switch. Android's own ANGLE makes OpenGL ES 3.1 of it. Android 7 has
+  register x18, which macOS clears at every context switch. Android's own ANGLE makes OpenGL ES 3.1 of it. Android 14 and
+  up draw many equal shapes with one command; `drivers/gles/droidcrate.patch` corrects how SwiftShader reads those. Android 7 has
   other interfaces for all of that: `hwcomposer.c` for the screen, `audio.c` for sound, and an older SwiftShader that is an
   OpenGL ES 3.0 by itself, which 10 and 11 use as well. In between, Android 10 to 13 get their graphics memory from
   `mapper2.cpp`, and 10 to 12 their screen from `hwcomposer2.c`.
@@ -282,7 +283,7 @@ The linked list shows what the moved heap costs: one more instruction per step.
 ```sh
 ./scripts/test.sh                        # compares with what real Linux said (tests/expected); needs the Android NDK
 ./scripts/test.sh commands               # only shell commands; doesn't need it
-./scripts/test-android.sh                # starts a new Android: a service, shared storage, colors, cameras, video, Settings; needs the SDK and NDK
+./scripts/test-android.sh                # starts a new Android: a service, shared storage, shapes and colors, cameras, video, Settings; needs the SDK and NDK
 API=33 ./scripts/test-android.sh 5670    # the same with Android 13 on another port, and so for each version
 ENGINE=build/droidcrate-engine-old ./scripts/test.sh   # the build for Android 7, and that it keeps register x18
 ./scripts/test-google.sh                 # starts a new Android with microG: Google's libraries for maps, location and more
@@ -310,11 +311,11 @@ their licenses and are never committed.
 ## Release
 
 ```sh
-echo 0.4.2 > VERSION
-scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.4.2-arm64.tar.gz
+echo 0.4.3 > VERSION
+scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.4.3-arm64.tar.gz
 scripts/dist.sh "Developer ID Application: NAME (TEAM)" PROFILE   # the same, signed and notarized by Apple
 ```
 
-Upload it as release `v0.4.2` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
-a login saved by `xcrun notarytool store-credentials PROFILE`. The first signed version also needs `ENGINE_TEAM` in droidcrate,
-and the note about signing taken out of `dist/README.md`.
+Upload it as release `v0.4.3` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
+a login saved by `xcrun notarytool store-credentials PROFILE`. Since 0.4.3 droidcrate only installs an engine that is signed
+by its `ENGINE_TEAM`, so upload the signed one.
