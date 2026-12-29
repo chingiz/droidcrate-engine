@@ -1,0 +1,30 @@
+# Android 12, 12L and 13 on droidcrate-engine: what init.ranchu.rc is for the emulator. The engine says androidboot.hardware=droidcrate,
+# so Android's own init.rc reads this file.
+
+on early-init
+    setprop ro.sf.lcd_density ${ro.boot.droidcrate_dpi}
+    # The drivers, see drivers/
+    setprop ro.hardware.egl angle
+    setprop ro.hardware.vulkan droidcrate
+    setprop ro.opengles.version 196609
+    setprop debug.renderengine.backend skiaglthreaded
+    # The processor draws, and getting programs for all kinds of pictures ready in advance would keep everybody waiting
+    setprop service.sf.prime_shader_cache 0
+    # Starting takes only a few seconds
+    setprop debug.sf.nobootanimation 1
+    # Else it says for every new process that groups of processes are missing
+    setprop log.tag.libprocessgroup F
+
+on fs
+    # Mounts nothing, but init goes on to /data after it
+    mount_all /vendor/etc/fstab.droidcrate
+
+on post-fs-data
+    mkdir /data/misc/apexdata/com.android.tethering/misc 0775 system system
+    mkdir /data/misc/apexdata/com.android.tethering/misc/ethernet 0775 system system
+    copy /dev/droidcrate/ipconfig.txt /data/misc/apexdata/com.android.tethering/misc/ethernet/ipconfig.txt
+    chown system system /data/misc/apexdata/com.android.tethering/misc/ethernet/ipconfig.txt
+    # Android 12 and 12L read it here
+    mkdir /data/misc/ethernet 0775 system system
+    copy /dev/droidcrate/ipconfig.txt /data/misc/ethernet/ipconfig.txt
+    chown system system /data/misc/ethernet/ipconfig.txt

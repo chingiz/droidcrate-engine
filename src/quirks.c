@@ -1,6 +1,7 @@
 // Functions in Android's own files that can't work on this system, replaced by a fixed answer.
 #include <compression.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -9,14 +10,16 @@
 #include "elf.h"
 #include "world.h"
 
-static const struct { const char *file, *symbol; uint32_t answer; } quirks[] = {
+static const struct { const char *file, *symbol; uint32_t answer; int first, last; } quirks[] = {    // for Android `first` to `last`; 0: all
     // The linker moves each library by a random number of 4 KB steps, but Mac pages are 16 KB.
     // macOS has already randomized the address.
-    {"linker64", "__dl_arc4random_uniform", 0},
+    {"linker64", "__dl_arc4random_uniform", 0, 0, 0},
     // BoringSSL hashes its own code at startup and stops the program if it changed. We change it.
-    {"libcrypto.so", "BORINGSSL_integrity_test", 1},
+    {"libcrypto.so", "BORINGSSL_integrity_test", 1, 33, 0},
+    {"stable_cronet_libcrypto.so", "BORINGSSL_integrity_test", 1, 36, 0},  // the same, in Android 16's Cronet
+    {"libcrypto.so", "check_test", 1, 29, 32},  // Android 10 to 12 do it in one function with other tests, but compare here
 };
-_Static_assert(sizeof quirks / sizeof *quirks <= sizeof world->quirks / sizeof *world->quirks, "quirks");
+#define KNOWN (sizeof world->quirks / sizeof *world->quirks)
 
 // Address of a function, or 0. Most names are only in a compressed table that Android keeps for its crash reports.
 static uint64_t address(const char *file, uint64_t size, const char *symbol) {
@@ -57,15 +60,25 @@ void quirks_apply(int fd, char *code, uint64_t off, uint64_t len) {
     if (fcntl(fd, F_GETPATH, path) < 0) return;
     const char *name = strrchr(path, '/') + 1;
     for (size_t i = 0; i < sizeof quirks / sizeof *quirks; i++) {
-        if (strcmp(name, quirks[i].file)) continue;
-        uint64_t at = world->quirks[i];
+        if (strcmp(name, quirks[i].file) || world->api < quirks[i].first || (quirks[i].last && world->api > quirks[i].last)) continue;
+        struct stat st;
+        if (fstat(fd, &st) < 0) return;
+        // Android has several libraries of that name, and not all are the same
+        uint64_t which = ((st.st_ino * 1099511628211ull) ^ (uint64_t)st.st_size ^ (uint64_t)st.st_mtimespec.tv_sec ^ (uint64_t)i << 56) | 1, at = 0;
+        size_t k = 0;
+        for (uint64_t is; k < KNOWN && (is = world->quirks[k].file); k++)
+            if (is == which) { at = world->quirks[k].at; break; }  // 0: somebody is about to write it down
         if (!at) {
-            struct stat st;
-            if (fstat(fd, &st) < 0) return;
             char *file = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
             if (file == MAP_FAILED) return;
-            world->quirks[i] = at = find(file, (uint64_t)st.st_size, quirks[i].symbol);
+            at = find(file, (uint64_t)st.st_size, quirks[i].symbol);
             munmap(file, (size_t)st.st_size);
+            uint64_t none = 0;
+            for (; at && k < KNOWN; k++, none = 0) {
+                if (!atomic_compare_exchange_strong(&world->quirks[k].file, &none, which) && none != which) continue;
+                world->quirks[k].at = at;
+                break;
+            }
         }
         if (!at) note("%s: no %s to replace", path, quirks[i].symbol);
         if (at < off || at + 8 > off + len) continue;

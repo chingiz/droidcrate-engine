@@ -21,13 +21,13 @@ static uint64_t hash_of(const char *s) {
     return h ? h : 1;
 }
 
-static bool visible(const struct mount *m) { return !m->ns || m->ns == me->ns + 1; }
+bool mount_visible(const struct mount *m) { return !m->ns || m->ns == me->ns + 1; }
 static const struct mount *mount_at(const char *guest) {
     if (!world->mounts_n) return NULL;
     uint64_t h = hash_of(guest);
     if (!(world->maybe[h >> 6 & 63] >> (h & 63) & 1)) return NULL;
     for (int i = (int)world->mounts_n; i-- > 0;)
-        if (world->hashes[i] == h && visible(&world->mounts[i]) && !strcmp(world->mounts[i].at, guest)) return &world->mounts[i];
+        if (world->hashes[i] == h && mount_visible(&world->mounts[i]) && !strcmp(world->mounts[i].at, guest)) return &world->mounts[i];
     return NULL;
 }
 
@@ -90,7 +90,7 @@ void mount_views_split(void) {
     atomic_fetch_add(&world->changes, 1);
     int ns = (int)++world->next_ns;
     uint32_t n = world->mounts_n;
-    for (uint32_t i = 0; i < n && world->mounts_n < MAX_MOUNTS; i++) if (world->mounts[i].ns && visible(&world->mounts[i])) {
+    for (uint32_t i = 0; i < n && world->mounts_n < MAX_MOUNTS; i++) if (world->mounts[i].ns && mount_visible(&world->mounts[i])) {
         struct mount *c = &world->mounts[world->mounts_n++];
         *c = world->mounts[i];
         c->ns = ns + 1;
@@ -107,7 +107,7 @@ int mount_add(const struct mount *m) {
     world_lock();
     if (world->mounts_n >= MAX_MOUNTS) { world_unlock(); return -28; }
     atomic_fetch_add(&world->changes, 1);
-    for (uint32_t i = world->mounts_n; i-- > 0;) if (visible(&world->mounts[i]) && below(world->mounts[i].at, m->at)) mount_drop(i);
+    for (uint32_t i = world->mounts_n; i-- > 0;) if (mount_visible(&world->mounts[i]) && below(world->mounts[i].at, m->at)) mount_drop(i);
     struct mount *n = &world->mounts[world->mounts_n++];
     *n = *m;
     n->id = 20 + world->next_id++;
@@ -127,13 +127,13 @@ bool mount_of_type(const char *type) {
 int mount_remove(const char *at, bool with_children) {
     world_lock();
     int found = -1;
-    for (uint32_t i = 0; i < world->mounts_n; i++) if (visible(&world->mounts[i]) && !strcmp(world->mounts[i].at, at)) found = (int)i;
+    for (uint32_t i = 0; i < world->mounts_n; i++) if (mount_visible(&world->mounts[i]) && !strcmp(world->mounts[i].at, at)) found = (int)i;
     if (found < 0) { world_unlock(); return -22; }
     for (uint32_t i = 0; !with_children && i < world->mounts_n; i++)
-        if (visible(&world->mounts[i]) && below(world->mounts[i].at, at)) { world_unlock(); return -16; }
+        if (mount_visible(&world->mounts[i]) && below(world->mounts[i].at, at)) { world_unlock(); return -16; }
     atomic_fetch_add(&world->changes, 1);
     mount_drop((uint32_t)found);
-    for (uint32_t i = world->mounts_n; i-- > 0;) if (visible(&world->mounts[i]) && below(world->mounts[i].at, at)) mount_drop(i);
+    for (uint32_t i = world->mounts_n; i-- > 0;) if (mount_visible(&world->mounts[i]) && below(world->mounts[i].at, at)) mount_drop(i);
     remember_all();
     atomic_fetch_add(&world->changes, 1);
     world_unlock();
@@ -162,7 +162,7 @@ int path_guest(const char *host, char out[1024]) {
     if (!in_root) best = 0;
     for (uint32_t i = 0; i < world->mounts_n; i++) {
         const struct mount *m = &world->mounts[i];
-        if (m->bind || !visible(m)) continue;
+        if (m->bind || !mount_visible(m)) continue;
         size_t n = strlen(m->from);
         if (n < best || strncmp(host, m->from, n) || (host[n] != '/' && host[n])) continue;
         best = n;

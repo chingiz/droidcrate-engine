@@ -34,7 +34,9 @@ services="$api"; (( api >= 35 )) || services=""    # tests/services.c needs call
 [[ -z "$services" ]] || "$clang" -O2 -Wno-unused-result -Wl,-z,max-page-size=16384 -o "$out/services" tests/services.c -lbinder_ndk 2>/dev/null || exit 1
 
 for _ in $(seq 60); do within 5 adb connect "$serial" >/dev/null 2>&1; [[ "$(sh_ getprop sys.boot_completed 2>/dev/null)" == 1 ]] && break; sleep 0.5; done
-for _ in $(seq 20); do sh_ sm list-volumes all 2>/dev/null | grep -q "emulated;0 mounted" && break; sleep 0.5; done
+for _ in $(seq 20); do sh_ sm list-volumes all 2>/dev/null | grep -q "emulated.* mounted" && break; sleep 0.5; done
+# An app that is installed before Android 10's backup service runs waits for it forever
+[[ "${API:-35}" != 29 ]] || for _ in $(seq 20); do [[ -n "$(sh_ dumpsys backup)" ]] && break; sleep 0.5; done
 within 30 adb -s "$serial" install -r -g "$out/test.apk" >/dev/null || { echo "FAIL  the app can't be installed"; exit 1; }
 if [[ -n "$services" ]]; then
   within 20 adb -s "$serial" push -q "$out/services" "$out/services.sh" /data/local/tmp/
@@ -47,5 +49,11 @@ grep -q "^done" "$out/log.txt" || { echo "FAIL  it didn't get to the end"; sh_ l
 if [[ -z "$services" ]]; then true
 elif diff tests/expected/services.txt "$out/services.txt" >"$out/services.diff"; then echo "ok    a service and its clients"
 else echo "FAIL  a service and its clients"; head -20 "$out/services.diff"; fi | tee -a "$out/log.txt"
+pages="" bad=""    # Android's Settings asks for more of the phone than any app
+for page in "" DISPLAY_ INTERNAL_STORAGE_ APPLICATION_ SOUND_ LOCATION_SOURCE_ DEVICE_INFO_ DATE_; do
+  pages="$pages am start -a android.settings.${page}SETTINGS >/dev/null; sleep 1.2;"
+done
+bad="$(sh_ "logcat -b crash -c; $pages input keyevent 3; logcat -d -b crash" | grep -v "^-----")"
+if [[ -z "$bad" ]]; then echo "ok    pages of Settings"; else echo "FAIL  pages of Settings"; head -8 <<<"$bad"; fi | tee -a "$out/log.txt"
 echo "$(grep -c "^ok" "$out/log.txt") ok, $(grep -c "^FAIL" "$out/log.txt") failed"
 grep -q "^done" "$out/log.txt" && ! grep -q "^FAIL" "$out/log.txt"

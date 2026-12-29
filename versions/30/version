@@ -1,0 +1,7 @@
+# Android 11 as Google publishes it for its emulator: https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml
+# (build RSR1.210722.013.A4). Read by the scripts in scripts/.
+RELEASE=11
+IMAGE=arm64-v8a-30_r02.zip SIZE=548363615
+SHA256=cb50112cf2dd234a71e2a29b0241c23dbb37dd5fc3156c68cc9c49d0f58ad304
+DOWNLOAD="548 MB" DISK="2 GB"
+ART=art/30/prebuilt ART_BUILD=build/art-30/out    # the runtime for it: in the repository, or one's own build

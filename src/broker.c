@@ -874,6 +874,27 @@ now:
     answer(reply, &a, NULL, NULL, NULL);
 }
 
+// Sockets on their way from one process to another (socket.c). If nobody else has such a socket open, macOS takes it for
+// garbage and cuts its connection as soon as any process closes another Unix socket. So we keep it until it has arrived.
+#define HOLD_MOST 10  // seconds: maybe nobody ever receives it
+static struct held { uint64_t which; mach_port_t port; uint64_t until; } *held;
+static uint32_t held_count, held_room;
+static void held_drop(uint32_t i) {
+    mach_port_deallocate(mach_task_self(), held[i].port);
+    memmove(held + i, held + i + 1, (--held_count - i) * sizeof *held);
+}
+static void held_check(void) { while (held_count && held->until < clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) held_drop(0); }
+static void hold(uint64_t which, mach_port_t port) {
+    if (held_count == held_room) {
+        held = realloc(held, (held_room += 64) * sizeof *held);
+        if (!held) die("broker: out of memory");
+    }
+    held[held_count++] = (struct held){which, port, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + HOLD_MOST * 1000000000ull};
+}
+static void got(uint64_t which) {
+    for (uint32_t i = 0; i < held_count; i++) if (held[i].which == which) { held_drop(i); return; }
+}
+
 static void handle(struct msg *m) {
     if (m->h.msgh_id == MACH_NOTIFY_DEAD_NAME) {
         mach_port_name_t name = ((mach_dead_name_notification_t *)m)->not_port;
@@ -881,7 +902,7 @@ static void handle(struct msg *m) {
         mach_port_deallocate(mach_task_self(), name);
         return;
     }
-    if (m->h.msgh_id < B_OPEN || m->h.msgh_id > B_CLOSE) { mach_msg_destroy(&m->h); return; }
+    if (m->h.msgh_id < B_OPEN || m->h.msgh_id > B_GOT) { mach_msg_destroy(&m->h); return; }
     static mach_port_t ports[MAX_PORTS + 1];
     uint32_t nports = 0;
     char *memory = NULL, *d = (char *)(m + 1);
@@ -902,7 +923,12 @@ static void handle(struct msg *m) {
     mach_port_t reply = m->h.msgh_remote_port;
     struct proc *p = q.op != B_OPEN && q.proc < procs_room ? procs[q.proc] : NULL;
     struct answer a = {.op = B_ANSWER, .proc = q.proc};
-    if (!p && q.op != B_OPEN) {
+    if (q.op == B_HOLD) {
+        hold(q.addr, ports[0]);
+        ports[0] = 0;
+    } else if (q.op == B_GOT) {
+        got(q.addr);
+    } else if (!p && q.op != B_OPEN) {
         a.result = -L_EBADF;
     } else switch (q.op) {
     case B_OPEN: {
@@ -993,12 +1019,14 @@ void broker_main(bool foreground) {
     if (!foreground) { write(ready[1], "", 1); close(ready[1]); }
     static union { struct msg m; char room[MSG_ROOM + 1024]; } in __attribute__((aligned(16)));
     for (;;) {
-        mach_msg_option_t opts = MACH_RCV_MSG | (out_full ? MACH_SEND_MSG | MACH_SEND_TIMEOUT : 0) | (proc_count ? 0 : MACH_RCV_TIMEOUT);
+        mach_msg_option_t opts = MACH_RCV_MSG | (out_full ? MACH_SEND_MSG | MACH_SEND_TIMEOUT : 0) | (proc_count && !held_count ? 0 : MACH_RCV_TIMEOUT);
         // Sending and receiving use the same memory in one call, so send from a copy.
         mach_msg_size_t size = 0;
         if (out_full) { size = out.m.h.msgh_size; memcpy(&in, &out, size); out_full = false; }
         in.m.h.msgh_local_port = size ? 0 : service;
-        kern_return_t k = mach_msg_overwrite(&in.m.h, opts, size, sizeof in, service, proc_count ? 0 : 5000, 0, &in.m.h, 0);
+        kern_return_t k = mach_msg_overwrite(&in.m.h, opts, size, sizeof in, service, held_count ? 1000 : proc_count ? 0 : 5000, 0, &in.m.h, 0);
+        if (held_count) held_check();
+        if (k == MACH_RCV_TIMED_OUT && (proc_count || held_count)) continue;
         if (k == MACH_RCV_TIMED_OUT) _exit(0);
         if (k > MACH_SEND_IN_PROGRESS && k < MACH_RCV_IN_PROGRESS) { mach_msg_destroy(&in.m.h); continue; }
         if (k) { note("broker: message error %#x", k); continue; }

@@ -1,9 +1,10 @@
-// A sound card that takes everything and stays silent, and hears silence: audio.primary.droidcrate.so, for Android 7 to 9.
-// It does so in real time, because players and games go by it. (Android 15's own driver does the same by itself.)
+// A sound card that takes everything and stays silent, and hears silence: audio.primary.droidcrate.so, for Android 7 to 11.
+// It does so in real time, because players and games go by it. (The driver in newer images does the same by itself.)
 #include <errno.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/system_properties.h>
 #include <sys/types.h>
 #include <time.h>
 #include "hal.h"
@@ -140,6 +141,7 @@ static int open_in(struct audio_device *d, int handle, uint32_t which, struct au
 }
 static void close_in(struct audio_device *d, struct audio_in *i) { free(i); }
 static int dump_all(const struct audio_device *d, int fd) { return 0; }
+static int microphones(const struct audio_device *d, void *all, size_t *count) { *count = 0; return -ENOSYS; }
 
 static struct audio_device device;
 static int close_(struct device *d) { return 0; }
@@ -149,8 +151,12 @@ static int open_(const struct module *m, const char *id, struct device **out) {
         .common = {.tag = DEVICE_TAG, .version = 0x0200, .module = m, .close = close_},  // 2.0
         .devices = devices, .fine = fine, .voice_volume = voice_volume, .set_volume = no_volume, .get_volume = no_get_volume, .mode = mode,
         .set_mute = set_mute, .get_mute = get_mute, .set = set_all, .get = get_all, .in_size = in_size, .open_out = open_out, .close_out = close_out,
-        .open_in = open_in, .close_in = close_in, .dump = dump_all,
+        .open_in = open_in, .close_in = close_in,
     };
+    char api[92] = "";
+    __system_property_get("ro.build.version.sdk", api);
+    if (atoi(api) < 28) device.old.dump = dump_all;
+    else device.since9.microphones = microphones, device.since9.dump = dump_all;
     *out = &device.common;
     return 0;
 }

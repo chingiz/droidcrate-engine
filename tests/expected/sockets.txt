@@ -32,6 +32,8 @@ first words                                          ok
 SO_PEERCRED                                          ok
    uid 1234 gid 2000
 the other side sees us                               ok
+  also before we take the call                       ok
+a socket stays connected on its way                  ok
 the end                                              ok
 abstract: free again                                 ok
 abstract: nobody                                     ok
@@ -94,6 +96,9 @@ seal: size, later writers                            ok
 readers and the first writer go on                   ok
 no new writer                                        ok
 no other size                                        ok
+no seals without asking for them                     ok
+flags that don't exist                               ok
 a new process group from both sides                  ok
 change user with a capability                        ok
+four threads at once get all answers                 ok
 0 failed

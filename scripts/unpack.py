@@ -2,6 +2,7 @@
 """Unpack Android's disk images into plain folders.
 
     scripts/unpack.py FOLDER FILE.[c]apex...        makes FOLDER/com.android.art, FOLDER/com.android.runtime, …
+                                                    Android 10 has them as folders already; these are moved there
     scripts/unpack.py --image FILE.img FOLDER       a file system, such as system.img
     scripts/unpack.py --super FILE.img FOLDER       Android 10 and newer: a disk with several of them, put together
     scripts/unpack.py --ramdisk FILE.img FOLDER     the files that Android starts from
@@ -13,6 +14,7 @@ encrypted).
 import concurrent.futures
 import ctypes
 import gzip
+import json
 import mmap
 import os
 import pathlib
@@ -164,14 +166,23 @@ def one(file, folder):
             file.with_suffix(".apex").write_bytes(z.read("original_apex"))
         file.unlink()
         file = file.with_suffix(".apex")
-    with zipfile.ZipFile(file) as z:
-        name, version = manifest(z.read("apex_manifest.pb"))
-        if not name.replace(".", "").replace("_", "").isalnum():
-            raise ValueError("a strange package name")
-        Ext4(z.read("apex_payload.img"), labels=True).unpack(2, folder / name)
+    made = int(file.stat().st_mtime)
+    about = zipfile.Path(file) if file.is_file() else file
+    if (about / "apex_manifest.pb").exists():
+        name, version = manifest((about / "apex_manifest.pb").read_bytes())
+    else:
+        about = json.loads((about / "apex_manifest.json").read_text())
+        name, version = about["name"], about["version"]
+    if not name.replace(".", "").replace("_", "").isalnum():
+        raise ValueError("a strange package name")
+    if file.is_dir():
+        file.rename(folder / name)
+    else:
+        with zipfile.ZipFile(file) as z:
+            Ext4(z.read("apex_payload.img"), labels=True).unpack(2, folder / name)
     path = f"/{file.parent.parent.name}/apex/{file.name}"
     return (f'    <apex-info moduleName="{name}" modulePath="{path}" preinstalledModulePath="{path}" versionCode="{version}" versionName="" '
-            f'isFactory="true" isActive="true" lastUpdateMillis="{int(file.stat().st_mtime)}" provideSharedApexLibs="false" '
+            f'isFactory="true" isActive="true" lastUpdateMillis="{made}" provideSharedApexLibs="false" '
             f'partition="{file.parent.parent.name.upper()}">\n    </apex-info>\n')
 
 

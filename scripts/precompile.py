@@ -7,7 +7,8 @@
 An Android image comes with its Java code compiled, but for a heap below 4 GB (see art/README.md). This
 makes the same files again. What it needs to know about each one, it reads from the old file: how much
 to compile and what the code may rely on. The old files are kept next to the new ones as *.orig.
-Google's services (scripts/google.sh) have no old file: ADDED says it for them.
+Google's services (scripts/google.sh) have no old file, and neither have some parts of the system server on
+Android 10 and 11, which would compile them itself on its first start: ADDED says it for them.
 """
 import concurrent.futures
 import os
@@ -19,9 +20,10 @@ import sys
 TOP = pathlib.Path(__file__).resolve().parent.parent
 ROOT = pathlib.Path(sys.argv[sys.argv.index("--root") + 1]).resolve() if "--root" in sys.argv else TOP / "rootfs-35"
 ENGINE = next(p for p in (TOP / "bin/droidcrate-engine", TOP / "build/droidcrate-engine") if p.exists())
+API = int(re.search(rb"ro.build.version.sdk=(\d+)", (ROOT / "system/build.prop").read_bytes())[1])
 OURS = b"oat\ndc1\0"  # the version in our compiled files (art/runtime/oat/oat.h)
 CORE = "/system/framework/arm64/boot"
-REST = "/system/framework/arm64/boot-framework-adservices"  # what is in updatable parts of Android, on top of the core
+RUNTIME = "/apex/com.android." + ("art" if API >= 30 else "runtime")
 SERVICES = "/system/framework/services.jar"
 RULE = "/system/framework/droidcrate-google.jar"  # before services.jar on the server's class path, see google/build.sh
 PARTS = [p for p in ("system", "product", "system_ext") if not (ROOT / p).is_symlink()]
@@ -46,12 +48,11 @@ def settings(path):
         return None, False
     ours = data[at:at + 8] == OURS
     start = min(x for x in (data.find(k + b"\0", at) for k in (b"apex-versions", b"bootclasspath", b"compiler-filter")) if x > 0)
-    words = data[start:start + (64 << 10)].split(b"\0")
-    found = {}
-    for key, value in zip(words[::2], words[1::2]):
-        if not key:
-            break
+    text, found = data[start:start + int.from_bytes(data[start - 4:start], "little")], {}
+    while text:
+        key, value, text = (text + b"\0\0").split(b"\0", 2)
         found[key.decode()] = value.decode()
+        text = text.lstrip(b"\0")  # Android 16 leaves some room after a value
     return found, ours
 
 
@@ -71,46 +72,69 @@ def dex2oat(jars, classpath, versions, out, more, memory="512m"):
     """Compile into new files next to the final ones, then put them in place."""
     folder = host(out).parent
     folder.mkdir(parents=True, exist_ok=True)
-    command = [str(ENGINE), "--root", str(ROOT), "/apex/com.android.art/bin/dex2oat64", "--android-root=out/empty", "--instruction-set=arm64",
+    command = [str(ENGINE), "--root", str(ROOT), "/system/bin/env", "ART_LOG_TO_STDERR=1", RUNTIME + "/bin/dex2oat" + "64" * (API >= 30), "--android-root=out/empty", "--instruction-set=arm64",
                "--instruction-set-features=default", "--instruction-set-variant=generic", "--force-determinism",
                "--no-abort-on-hard-verifier-error", "--no-abort-on-soft-verifier-error", "--resolve-startup-const-strings=true",
                "--avoid-storing-invocation", "--generate-mini-debug-info", "--strip", "--compilation-reason=prebuilt",
-               "--apex-versions=" + versions, "--runtime-arg", "-Xms64m", "--runtime-arg", "-Xmx" + memory,
+               "--runtime-arg", "-Xms64m", "--runtime-arg", "-Xmx" + memory,
                "--runtime-arg", "-Xbootclasspath:" + classpath, "--runtime-arg", "-Xbootclasspath-locations:" + classpath]
     for jar in jars:
         command += ["--dex-file=" + jar, "--dex-location=" + jar]
+    if API >= 31:
+        command.append("--apex-versions=" + versions)
     done = subprocess.run(command + more, stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    return done.returncode, " ".join(command + more) + "\n" + done.stdout[-600:] + done.stderr[-600:]
+    return done.returncode, " ".join(command + more) + "\n" + done.stdout[-600:] + done.stderr[-int(os.environ.get("MESSAGES", 600)):]
+
+
+def libraries():
+    """The boot class path: Android's core libraries, and then those in updatable parts of Android."""
+    services = host("/system/framework/oat/arm64/services.odex")
+    old = services.with_name(services.name + ".orig")
+    everything = settings(old if old.exists() else services)[0]["bootclasspath"].split(":")
+    if API < 30:  # its updatable libraries aren't compiled on phones either
+        return everything, []
+    core = [jar for jar in everything if jar.startswith(("/apex/com.android.art/", "/apex/com.android.i18n/", "/system/"))]
+    if core == everything and API < 31:  # the others are only in what Android sets for all its programs
+        everything = re.search(r"export BOOTCLASSPATH (\S+)", host("/init.environ.rc").read_text())[1].split(":")
+    elif core == everything:  # Android 12 and 12L leave the others out there, so collect them as Android does when it starts
+        for part in sorted(host("/apex").glob("*/etc/classpaths/bootclasspath.pb")):
+            if part.parts[-4] not in ("com.android.art", "com.android.i18n"):
+                everything += dict.fromkeys(jar.decode() for jar in re.findall(rb"/apex/[\w./-]+\.jar", part.read_bytes()))
+    return core, everything[len(core):]
+
+
+def versions(jars):
+    """Which versions of the updatable parts the code is made for: with nothing between the slashes, those of the image."""
+    return "/" * sum(jar.startswith("/apex/") for jar in jars)
 
 
 def boot():
     """The core libraries, as one image; then the rest of the boot class path, as another on top of it."""
-    core_old, rest_old = host(CORE + ".oat"), host(REST + ".oat")
-    for old in (core_old, rest_old):
-        original(old)
-    core, _ = settings(original(core_old))
-    rest, _ = settings(original(rest_old))
-    services = host("/system/framework/oat/arm64/services.odex")  # its boot class path is the whole one
-    services = settings(services if services.exists() else original(services))[0]
-    jars, everything = core["bootclasspath"].split(":"), services["bootclasspath"].split(":")
+    jars, rest, path = CORE_JARS, REST_JARS, ":".join(CORE_JARS)
     profiles = ["/apex/com.android.art/etc/boot-image.prof", "/system/etc/boot-image.prof"]
-    # The image has a file for each library. Ours are single files, so the others only confuse.
-    for f in list(host("/system/framework/arm64").glob("boot*")) + list(host("/system/framework").glob("boot*.vdex")):
-        if not f.name.endswith(".orig"):
+    # Android's own image, only the first time: the files next to it with other names would confuse
+    before = list(host("/system/framework/arm64").glob("boot*")) + list(host("/system/framework").glob("boot*.vdex"))
+    if not any(f.name.endswith(".orig") for f in before):
+        for f in before:
             original(f)
-    shared = ["--single-image", "--image-format=uncompressed"]
-    code, text = dex2oat(jars, core["bootclasspath"], core["apex-versions"], CORE, shared + [
-        "--image=" + CORE + ".art", "--oat-file=" + CORE + ".oat", "--output-vdex=" + CORE + ".vdex", "--oat-location=" + CORE + ".oat",
-        "--base=0x70000000", "--compiler-filter=" + core["compiler-filter"], "--dirty-image-objects=/apex/com.android.art/etc/dirty-image-objects",
-        "--dirty-image-objects=/system/etc/dirty-image-objects", "--preloaded-classes=/system/etc/preloaded-classes"]
+    # Two single files. Before Android 12 it's one for each library, because ART can't do the other yet
+    one_file = (lambda name: ["--single-image", "--output-vdex=" + name + ".vdex"]) if API >= 31 else lambda name: []
+    shared = ["--image-format=uncompressed"]
+    code, text = dex2oat(jars, path, versions(jars), CORE, one_file(CORE) + shared + [
+        "--image=" + CORE + ".art", "--oat-file=" + CORE + ".oat", "--oat-location=" + CORE + ".oat",
+        "--base=0x70000000", "--compiler-filter=speed-profile"]
+        + ["--preloaded-classes=/system/etc/preloaded-classes"] * (API >= 31)
+        + ["--dirty-image-objects=" + f for f in ("/apex/com.android.art/etc/dirty-image-objects", "/system/etc/dirty-image-objects") if host(f).exists()]
         + ["--profile-file=" + p for p in profiles if host(p).exists()])
     if code:
         sys.exit("the core libraries: " + text)
     print("core libraries: done", flush=True)
-    # The compiler adds the first library's name to the image's by itself: boot-framework-adservices.art
-    code, text = dex2oat(everything[len(jars):], services["bootclasspath"], services["apex-versions"], REST, shared + [
-        "--boot-image=/system/framework/boot.art", "--output-vdex=" + REST + ".vdex",
-        "--image=" + CORE + ".art", "--oat-file=" + CORE + ".oat", "--oat-location=" + CORE + ".oat", "--compiler-filter=" + rest["compiler-filter"]])
+    if not rest:
+        return
+    # The compiler adds the first library's name to the image's by itself
+    code, text = dex2oat(rest, ":".join(ALL), versions(ALL), SECOND, one_file(SECOND) + shared + [
+        "--boot-image=/system/framework/boot.art",
+        "--image=" + CORE + ".art", "--oat-file=" + CORE + ".oat", "--oat-location=" + CORE + ".oat", "--compiler-filter=verify"])
     if code:
         sys.exit("the updatable libraries: " + text)
     print("updatable libraries: done", flush=True)
@@ -128,9 +152,14 @@ def source(odex):
     return None
 
 
+def names_only(path):
+    """A class path without the checksums, and with one name for a library, whatever its number of parts."""
+    return re.sub(r":[^:\]]+!classes\d+\.dex", "", re.sub(r"\*\d+", "", path))
+
+
 def context(odex, was):
     """The files whose classes come before this one's. Android ignores compiled code that was made for others."""
-    names = re.sub(r"\*\d+", "", was.get("classpath", "PCL[]"))  # the old file has their checksums, too
+    names = names_only(was.get("classpath", "PCL[]"))
     if host(RULE).exists():
         names = names.replace(SERVICES, RULE + ":" + SERVICES)
         if source(odex) == SERVICES:
@@ -153,7 +182,7 @@ def old_settings(odex):
 def current(odex):
     """Whether this file is ours and fits."""
     found, ours = settings(odex) if odex.exists() else (None, False)
-    return ours and re.sub(r"\*\d+", "", found.get("classpath", "PCL[]")) == context(odex, old_settings(odex))
+    return ours and names_only(found.get("classpath", "PCL[]")) == context(odex, old_settings(odex))
 
 
 def one(odex):
@@ -167,7 +196,7 @@ def one(odex):
         original(odex.with_suffix(".art"))
     out = "/" + str(odex.relative_to(ROOT))
     amount = was["compiler-filter"]
-    more = ["--boot-image=/system/framework/boot.art:" + "/system/framework/boot-framework-adservices.art", "--oat-file=" + out, "--oat-location=" + out,
+    more = ["--boot-image=" + IMAGES, "--oat-file=" + out, "--oat-location=" + out,
             "--output-vdex=" + out.removesuffix(".odex") + ".vdex", "--class-loader-context=" + context(odex, was)]
     if amount == "speed-profile":  # the most used parts, if we know them
         profile = jar + ".prof"
@@ -175,14 +204,33 @@ def one(odex):
             more += ["--profile-file=" + profile, "--app-image-file=" + out.removesuffix(".odex") + ".art", "--image-format=lz4"]
         else:
             amount = "speed"
-    code, text = dex2oat([jar], was["bootclasspath"], was["apex-versions"], out, more + ["--compiler-filter=" + amount, "-j2"])
+    code, text = dex2oat([jar], ":".join(ALL), versions(ALL), out, more + ["--compiler-filter=" + amount, "-j2"])
     return odex.name, code, text
 
 
+CORE_JARS, REST_JARS = libraries()
+ALL = CORE_JARS + REST_JARS
+# The second image has the name of its first library in its own, the runtime wants it so
+SECOND = "/system/framework/arm64/boot-" + pathlib.Path(REST_JARS[0]).stem if REST_JARS else None
+IMAGES = "/system/framework/boot.art" + (":" + SECOND.replace("/arm64", "") + ".art" if SECOND else "")
+
+
+def add_server_parts():
+    """The parts of Android 10's and 11's system server that come in packages of their own."""
+    path = re.search(r"SYSTEMSERVERCLASSPATH (\S+)", (ROOT / "init.environ.rc").read_text())[1].split(":")
+    for i, jar in enumerate(path):
+        if jar.startswith("/apex/"):
+            ADDED[jar] = "speed", "PCL[" + ":".join(path[:i]) + "]"
+
+
 def main():
+    if API < 31:
+        add_server_parts()
     again = "all" in sys.argv
-    if not host("/system/framework/arm64/boot.art").exists() or not settings(host(CORE + ".oat"))[1] or again:
+    done = [host(name + ".oat") for name in (CORE, SECOND) if name]
+    if again or not all(f.exists() and settings(f)[1] for f in done):
         boot()
+        again = True  # the rest relies on it
     todo = []
     for f in sorted(f for part in PARTS for f in host(part).rglob("*/oat/arm64/*.odex*")):
         odex = f.with_name(f.name.removesuffix(".orig"))
@@ -190,7 +238,7 @@ def main():
             todo.append(odex)
     for jar in ADDED:
         odex = host(jar).parent / "oat/arm64" / (pathlib.Path(jar).stem + ".odex")
-        if host(jar).exists() and odex not in todo and not odex.exists():
+        if host(jar).exists() and odex not in todo and (again or not current(odex)):
             todo.append(odex)
     failed = 0
     with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 2)) as pool:

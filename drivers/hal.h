@@ -128,7 +128,7 @@ struct audio_out {
     int (*drain)(struct audio_out *, int);
     int (*flush)(struct audio_out *);
     int (*presentation_position)(const struct audio_out *, uint64_t *frames, struct timespec *);
-    void *later[8];     // Android 8 and newer
+    void *later[24];    // Android 8 and newer
 };
 struct audio_in {
     struct audio both;
@@ -136,7 +136,7 @@ struct audio_in {
     ssize_t (*read)(struct audio_in *, void *, size_t);
     uint32_t (*lost)(struct audio_in *);
     int (*position)(const struct audio_in *, int64_t *frames, int64_t *time);
-    void *later[8];
+    void *later[24];
 };
 struct audio_device {
     struct device common;
@@ -146,8 +146,8 @@ struct audio_device {
     int (*set_volume)(struct audio_device *, float);
     int (*get_volume)(struct audio_device *, float *);
     int (*mode)(struct audio_device *, int);
-    int (*set_mute)(struct audio_device *, _Bool);
-    int (*get_mute)(const struct audio_device *, _Bool *);
+    int (*set_mute)(struct audio_device *, bool);
+    int (*get_mute)(const struct audio_device *, bool *);
     int (*set)(struct audio_device *, const char *);
     char *(*get)(const struct audio_device *, const char *);
     size_t (*in_size)(const struct audio_device *, const struct audio_config *);
@@ -155,6 +155,11 @@ struct audio_device {
     void (*close_out)(struct audio_device *, struct audio_out *);
     int (*open_in)(struct audio_device *, int handle, uint32_t device, struct audio_config *, struct audio_in **, uint32_t flags, const char *address, int source);
     void (*close_in)(struct audio_device *, struct audio_in *);
-    int (*dump)(const struct audio_device *, int fd);
-    void *later[8];
+    union {
+        struct { int (*dump)(const struct audio_device *, int fd); void *later[24]; } old;  // up to Android 8
+        struct {
+            int (*microphones)(const struct audio_device *, void *all, size_t *count);
+            int (*dump)(const struct audio_device *, int fd);
+        } since9;
+    };
 };

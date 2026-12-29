@@ -1,0 +1,7 @@
+# Android 10 as Google publishes it for its emulator: https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml
+# (build QSR1.211112.002). Read by the scripts in scripts/.
+RELEASE=10
+IMAGE=arm64-v8a-29_r08.zip SIZE=498049256
+SHA256=7fd1610e16a69ac2e202278e82077de134ce404fe099d872019f69f3a340acdd
+DOWNLOAD="498 MB" DISK="2 GB"
+ART=art/29/prebuilt ART_BUILD=build/art-29/out    # the runtime for it: in the repository, or one's own build

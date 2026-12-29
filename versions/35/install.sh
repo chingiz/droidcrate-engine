@@ -1,4 +1,4 @@
-# What of ours goes where in Android 15. Run by scripts/install-parts.sh, in the folder with Android's files.
+# What of ours goes where in Android 15 or 16. Run by scripts/install-parts.sh, in the folder with Android's files.
 put "$version/init.droidcrate.rc" vendor/etc/init/hw/init.droidcrate.rc
 put "$version/fstab.droidcrate" vendor/etc/fstab.droidcrate
 put "$version/droidcrate-display.rc" vendor/etc/init/droidcrate-display.rc
@@ -6,7 +6,7 @@ put "$drivers/droidcrate-display" vendor/bin/hw/droidcrate-display 755
 for f in gralloc vulkan; do put "$drivers/$f.droidcrate.so" "vendor/lib64/hw/$f.droidcrate.so"; done
 ln -sfh gralloc.droidcrate.so vendor/lib64/hw/mapper.droidcrate.so    # one library with both doors
 for f in "$version"/vintf/*.xml; do put "$f" "vendor/etc/vintf/manifest/$(basename "$f")"; done
-put "$phone/droidcrate_features.xml" vendor/etc/permissions/droidcrate_features.xml
+for f in features usb; do put "$phone/droidcrate_$f.xml" "vendor/etc/permissions/droidcrate_$f.xml"; done
 
 put "$camera/droidcrate-camera" vendor/bin/hw/droidcrate-camera 755
 put "$version/droidcrate-camera.rc" vendor/etc/init/droidcrate_camera.rc

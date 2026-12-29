@@ -1,4 +1,4 @@
-// droidcrate's display (screen.c) the way Android 7 to 11 ask for it: hwcomposer.droidcrate.so.
+// droidcrate's display (screen.c) the way Android 7 asks for it: hwcomposer.droidcrate.so.
 //
 // While no window is there it says that it draws everything itself, so that Android doesn't, and throws it away.
 #include <errno.h>

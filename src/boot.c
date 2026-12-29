@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/param.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -93,7 +94,9 @@ static void fill_ipconfig(const char *cmdline) {
     number(&o, names ? 3 : 2);
     text(&o, "ipAssignment"); text(&o, "STATIC");
     text(&o, "linkAddress"); text(&o, "10.0.2.2"); number(&o, 24);
-    text(&o, "gateway"); number(&o, 0); number(&o, 1); text(&o, "10.0.2.1");
+    text(&o, "gateway");
+    number(&o, 1); text(&o, "0.0.0.0"); number(&o, 0);  // to everywhere. The other versions know that by themselves, 12 crashes.
+    number(&o, 1); text(&o, "10.0.2.1");
     if (!option(cmdline, "dns", value)) strlcpy(value, "10.0.2.3", sizeof value);  // see name_server() in socket.c
     for (char *rest = value, *one; (one = strsep(&rest, ","));) if (*one) { text(&o, "dns"); text(&o, one); }
     text(&o, "proxySettings");
@@ -135,7 +138,11 @@ static void fill_dev(const char *cmdline) {
     }
     input_create();
     device(in_run("dev/dma_heap/system"), 249, 0, 0444 | S_IFCHR);
-    if (world->api < 31) device(in_run("dev/ashmem"), 10, 58, 0666 | S_IFCHR);
+    if (world->api < 34) {  // later ones do without; the web view of these insists
+        device(in_run("dev/ashmem"), 10, 58, 0666 | S_IFCHR);
+        device(in_run("dev/ashmem%s", world->boot_id), 10, 58, 0666 | S_IFCHR);
+    }
+    if (world->api == 29 || world->api == 30) device(in_run("dev/ion"), 10, 57, 0664 | S_IFCHR);
     if (world->api < 29) device(in_run("dev/xt_qtaguid"), 10, 59, 0644 | S_IFCHR);
     camera_create();
     static const char *const names[] = {"binder", "hwbinder", "vndbinder"};
@@ -200,6 +207,13 @@ static void fill_sys(void) {
         file(in_run("sys/block/loop%d/queue/scheduler", i), "[none]\n", 0644);
         file(in_run("sys/block/loop%d/queue/nr_requests", i), "128\n", 0644);
         file(in_run("sys/block/loop%d/queue/read_ahead_kb", i), "128\n", 0644);
+    }
+    // Since Android 15, apps that ask how large the phone's storage is get this: the size of the Mac's disk, in blocks of 512 bytes.
+    struct statfs disk;
+    if (!statfs(opt.run, &disk)) {
+        char size[32];
+        snprintf(size, sizeof size, "%llu\n", (unsigned long long)disk.f_blocks * disk.f_bsize / 512);
+        file(in_run("sys/block/data/size"), size, 0444);
     }
     // Processors with one speed for all. Android 7 counts the folders, 15 complains a lot without a speed.
     char all[256] = "";
@@ -340,7 +354,7 @@ static void prepare(const char *cmdline, int port) {
     mounted("/sys/fs/selinux", in_run("sys/fs/selinux"), "selinuxfs", "selinuxfs");
     static const char *const empty[] = {"/mnt", "/metadata", "/cache", "/debug_ramdisk", "/second_stage_resources", "/tmp", "/acct", "/config", "/bootstrap-apex", "/storage", "/data_mirror", "/postinstall", "/ipc"};
     for (size_t i = 0; i < sizeof empty / sizeof *empty; i++) {
-        if (world->api < 29) {  // these have fewer folders
+        if (world->api < 31) {  // these have fewer folders
             snprintf(path, sizeof path, "%s%s", opt.root, empty[i]);
             if (access(path, F_OK)) continue;
         }
@@ -351,7 +365,7 @@ static void prepare(const char *cmdline, int port) {
     static const char *const more[] = {"mnt/vendor", "mnt/product", "mnt/user", "mnt/pass_through", "mnt/runtime", "mnt/media_rw", "mnt/installer", "mnt/androidwritable"};
     for (size_t i = 0; i < sizeof more / sizeof *more; i++) folder(in_run("tmp/%s", more[i]), 0, 0, 0755);
     mounted("/data", data, "ext4", "/dev/block/data");
-    if (world->api < 29) goto done;  // those get them from versions/*/init.droidcrate.rc
+    if (world->api < 31) goto done;  // those get them from versions/*/init.droidcrate.rc
     // Android's init reads the properties of its first stage from here, before everybody else's.
     for (const char *p = "system/etc/ramdisk/", *s = p; (s = strchr(s, '/')); s++) folder(in_run("tmp/second_stage_resources/%.*s", (int)(s - p), p), 0, 0, 0755);
     FILE *f = fopen(in_run("tmp/second_stage_resources/system/etc/ramdisk/build.prop"), "w");
@@ -424,14 +438,17 @@ int boot(const char *root, int argc, char **argv) {
         pid_t pid = fork();
         if (pid < 0) die("can't fork");
         if (!pid) {
-            char *args[3] = {words[0], words[1], NULL}, *env[] = {"PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin", NULL}, *bare[] = {"HOME=/", "TERM=linux", NULL};
+            char *args[3] = {words[0], words[1], NULL}, *env[] = {"PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin", NULL, NULL, NULL}, *bare[] = {"HOME=/", "TERM=linux", NULL};
             const char *init = old ? "/init" : "/system/bin/init";
+            // Its init asks the first half of itself how long that took, and here there is none
+            if (api == 29) { env[1] = "INIT_STARTED_AT=0"; env[2] = "INIT_SELINUX_TOOK=0"; }
             setsid();
             signal(SIGINT, SIG_DFL);
             signal(SIGTERM, SIG_DFL);
             signal(SIGHUP, SIG_DFL);
             proc_after_fork(getppid());
             world->init = getpid();
+            me->umask = 0;  // as its first half leaves it
             strlcpy(me->label, "u:r:init:s0", sizeof me->label);
             if (place) {  // a forked child wouldn't keep x18
                 char *more[7] = {opt.engine, "--exec", opt.run, (char *)init};

@@ -107,6 +107,16 @@ static int tracer(void) {  // TracerPid in /proc/self/status, read without libc
     return p ? atoi(p + 10) : -1;
 }
 
+static void *count_many(void *page) {
+    for (int i = 0; i < 500; i++) ((int (*)(uint32_t *))page)((uint32_t *)page + 1024);
+    return NULL;
+}
+void count_up(void), swap(void), swap2(void);
+__asm__(".text\ncount_up: ldxr w1, [x0]\n add w1, w1, #1\n stxr w2, w1, [x0]\n cbnz w2, count_up\n mov w0, w1\n ret\n .space 64\n"
+        "swap: ldaxr w3, [x0]\n cmp w3, w1\n b.ne 1f\n stlxr w4, w2, [x0]\n cbnz w4, swap\n1: mov w0, w3\n ret\n .space 64\n"
+        // the same with the load behind the store, as in Android 12's liblog.so
+        "swap2: b 2f\n1: stlxr w4, w2, [x0]\n cbz w4, 3f\n2: ldaxr w3, [x0]\n cmp w3, w1\n b.eq 1b\n clrex\n3: mov w0, w3\n ret\n .space 64\n");
+
 int main(int argc, char **argv) {
     char b[8192];
     if (argc > 2) {
@@ -155,6 +165,24 @@ int main(int argc, char **argv) {
     OK("mapped writable and executable", p != MAP_FAILED);
     write_call(p, SYS_getppid, 0);
     OK("  works", CALL(p) == getppid());
+    // Android 12's and older libraries have locks in the page that the code is in
+    memcpy(p, count_up, 64);
+    memcpy(p + 32, swap, 64);
+    __builtin___clear_cache((char *)p, (char *)(p + 64));
+    uint32_t *value = p + 1024;
+    int (*up)(uint32_t *) = (void *)p, (*change)(uint32_t *, int, int) = (void *)(p + 32);
+    *value = 40;
+    OK("  adds to a number in its own page", up(value) == 41 && up(value) == 42 && *value == 42);
+    OK("  exchanges it", change(value, 42, 7) == 42 && *value == 7);
+    OK("  not if it's another", change(value, 42, 8) == 7 && *value == 7);
+    memcpy(p + 32, swap2, 64);
+    __builtin___clear_cache((char *)p, (char *)(p + 64));
+    OK("  the other way round", change(value, 7, 9) == 7 && *value == 9 && change(value, 7, 8) == 9 && *value == 9);
+    *value = 0;
+    pthread_t all[4];
+    for (int i = 0; i < 4; i++) pthread_create(&all[i], NULL, count_many, p);
+    for (int i = 0; i < 4; i++) pthread_join(all[i], NULL);
+    OK("  four threads at once", *value == 2000);
     munmap(p, 65536);
     fd = memfd_create("own", 0);
     ftruncate(fd, 65536);

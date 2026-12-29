@@ -86,7 +86,7 @@ static void push_frame(struct thread *t, struct regs *r, int sig, const struct l
     f->uc.mc.fault = is_fault(sig_to_mac(sig)) ? info->addr : 0;
     memcpy(f->uc.mc.x, r->x, sizeof r->x);
     f->uc.mc.sp = r->sp;
-    f->uc.mc.pc = r->pc;
+    f->uc.mc.pc = patch_original(r->pc);
     f->uc.mc.pstate = r->nzcv;
     f->uc.mc.fp.magic = 0x46508001;
     f->uc.mc.fp.size = 528;
@@ -181,6 +181,7 @@ static uint64_t place_of(uint64_t pc, char *guest) {
     mach_msg_type_number_t n = VM_REGION_SUBMAP_INFO_COUNT_64;
     char host[MAXPATHLEN] = "";
     struct code k;
+    at = pc = patch_original(pc);
     strcpy(guest, "?");
     if (!mach_vm_region_recurse(mach_task_self(), &at, &len, &depth, (vm_region_recurse_info_t)&r, &n) && at <= pc && r.external_pager
         && proc_regionfilename(getpid(), at, host, sizeof host) > 0) {
@@ -238,15 +239,12 @@ static void on_signal(int mac, siginfo_t *si, void *uc) {
         errno = saved;
         return;
     }
-    if (mac == SIGTRAP && t && t->step && pc == t->step + 4) {  // see mixed_fault
-        munmap((void *)t->step, PAGE);
-        t->step = 0;
-        u->uc_mcontext->__ss.__pc = t->step_back;
-        errno = saved;
-        return;
-    }
-    if ((mac == SIGSEGV || mac == SIGBUS) && si->si_code != SI_USER && mixed_fault(t, u)) { errno = saved; return; }
-    if (is_fault(mac) && si->si_code != SI_USER) {
+    if (mac == SIGTRAP && t && t->step && step_back(t, u)) { errno = saved; return; }
+    // macOS describes a SIGSEGV that somebody sent like one from a bad pointer, so the sender leaves a note.
+    bool sent = is_fault(mac) && me && me->sent & BIT(sig) && atomic_fetch_and(&me->sent, ~BIT(sig)) & BIT(sig);
+    if (sent && !actions[sig].handler) end_with(mac);
+    if (!sent && (mac == SIGSEGV || mac == SIGBUS) && mixed_fault(t, u)) { errno = saved; return; }
+    if (is_fault(mac) && !sent) {
         uint64_t addr = (uint64_t)si->si_addr;
         if (t && t->in_host && (mac == SIGSEGV || mac == SIGBUS)) {
             if (opt.trace) crash_report(t, sig, u, addr);
@@ -263,12 +261,12 @@ static void on_signal(int mac, siginfo_t *si, void *uc) {
         }
         const struct __darwin_arm_thread_state64 *at = &u->uc_mcontext->__ss;
         memcpy(t->fault, (uint64_t[]){at->__pc, at->__lr, at->__fp, addr}, sizeof t->fault);
-        static uint64_t known;  // ART has its own handler and expects crashes; with the linker's it's a real one
+        static uint64_t known;  // ART has its own handler and expects crashes; with the linker's, or a trap, it's a real one
         if (known != actions[sig].handler) {
             char file[1024];
             known = actions[sig].handler;
             place_of(known, file);
-            if (strstr(file, "/linker64")) {
+            if (sig == 5 || strstr(file, "/linker64")) {
                 backtrace(t, sig, at->__pc, at->__lr, at->__fp, addr);
                 for (int i = 0; i < 28; i += 4) note("  x%-2d %#18llx %#18llx %#18llx %#18llx", i, at->__x[i], at->__x[i + 1], at->__x[i + 2], at->__x[i + 3]);
                 uint32_t code[32];
@@ -298,6 +296,7 @@ static void on_signal(int mac, siginfo_t *si, void *uc) {
     }
     if (mac != KICK) {
         info_out(&t->info[sig], sig, si);
+        if (sent) t->info[sig] = (struct linux_siginfo){.signo = sig};
         atomic_fetch_or(&t->pending, BIT(sig));
     }
     if (t->in_host || IN(dce_entry, dce_entry_end)) {
@@ -395,6 +394,7 @@ static void keep_while_blocked(uint64_t mask) {
 
 SYS(signalfd4) {
     UNUSED;
+    if (d & ~(uint64_t)(02000000 | 04000)) return -22;
     int fd = (int)a, k = 0;
     uint64_t mask = *(uint64_t *)b & ~(BIT(9) | BIT(19));
     if (fd == -1) {
@@ -445,7 +445,7 @@ void signals_init(void) {
     if (code == MAP_FAILED) die("no memory for signal returns");
     code[0] = 0xd2801168;  // mov x8, #139
     code[1] = 0xd4000001;  // svc #0
-    if (patch_code((uint64_t)code, 8, 0, 0) < 0 || mprotect(code, PAGE, PROT_READ | PROT_EXEC)) die("can't set up signal returns");
+    if (patch_code((uint64_t)code, 8, 0, 0, 0, 0) < 0 || mprotect(code, PAGE, PROT_READ | PROT_EXEC)) die("can't set up signal returns");
     return_code = (uint64_t)code;
     for (int i = 1; i < 32; i++) {
         struct sigaction old;
@@ -584,6 +584,7 @@ static long send_to(struct proc *p, int sig) {
     if (me->uid[1] && me->uid[0] != p->uid[0] && me->uid[1] != p->uid[0] && !(me->caps >> 5 & 1)) return -1;
     if (sig >= 32) return 0;
     int mac = sig_to_mac(sig);
+    if (is_fault(mac)) atomic_fetch_or(&p->sent, BIT(sig));
     return sig && !mac ? 0 : err(kill(p->pid, mac));
 }
 SYS(tgkill) {

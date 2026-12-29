@@ -1,16 +1,25 @@
 # Development only: rebuild Android's runtime (ART) with the Android NDK, so that its heap can live
-# above 4 GB (see art/README.md). Needs art-src/ (scripts/fetch-art.sh) and rootfs-35/ (scripts/setup.sh).
+# above 4 GB (see art/README.md). Needs art-src/ (scripts/fetch-art.sh) and rootfs-35/ (scripts/setup.sh). All of this
+# works for Android 16, too: with API=36, and art-src-36/, rootfs-36/ and art/36/ in place of these folders.
 #   make -C art          build the libraries into build/art/out
 #   make -C art patch    save the changes made in art-src/ as droidcrate.patch
 #   make -C art install  put them into rootfs-35/ (the originals are kept as *.orig)
 NDK   ?= /opt/homebrew/share/android-ndk
 BIN   := $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/bin
 SYS   := $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot
-SRC   := ../art-src
+API   ?= 35
+ifeq ($(API),35)
+  SRC := ../art-src
+  O   := ../build/art
+  OWN := .
+else
+  SRC := ../art-src-$(API)
+  O   := ../build/art-$(API)
+  OWN := $(API)
+endif
 A     := $(SRC)/art
-O     := ../build/art
 OUT   := $(O)/out
-ROOT  := ../rootfs-35
+ROOT  := ../rootfs-$(API)
 ARTFS := $(ROOT)/apex/com.android.art/lib64
 MAKEFLAGS += -j$(shell sysctl -n hw.ncpu)
 
@@ -21,7 +30,7 @@ CXX := $(BIN)/clang++ --target=aarch64-linux-android35
 # Garbage collector: concurrent copying with read barriers, because macOS has no userfaultfd.
 DEFS = $(LIBARTDEF) -DNDEBUG -DART_TARGET -DART_TARGET_ANDROID -DART_ENABLE_CODEGEN_arm64 \
   -DART_DEFAULT_GC_TYPE_IS_CMC -DART_USE_READ_BARRIER=1 -DART_READ_BARRIER_TYPE_IS_BAKER=1 \
-  -DART_USE_GENERATIONAL_CC=1 -DART_USE_TLAB=1 -DART_PAGE_SIZE_AGNOSTIC=1 -DUSE_D8_DESUGAR=1 \
+  -DART_USE_GENERATIONAL_CC=1 -DART_USE_GENERATIONAL_GC=1 -DART_USE_TLAB=1 -DART_PAGE_SIZE_AGNOSTIC=1 -DUSE_D8_DESUGAR=1 \
   -DART_STACK_OVERFLOW_GAP_arm=8192 -DART_STACK_OVERFLOW_GAP_arm64=8192 -DART_STACK_OVERFLOW_GAP_riscv64=8192 \
   -DART_STACK_OVERFLOW_GAP_x86=8192 -DART_STACK_OVERFLOW_GAP_x86_64=8192 -DART_FRAME_SIZE_LIMIT=1744 \
   -DART_BASE_ADDRESS=0x70000000 '-DART_BASE_ADDRESS_MIN_DELTA=(-0x1000000)' -DART_BASE_ADDRESS_MAX_DELTA=0x1000000 \
@@ -133,10 +142,10 @@ $(OUT)/dex2oat64: $(COMPILER) $(ELFFILE) $(OUT)/libart.so $(OUT)/libartbase.so $
 	  -L$(ARTFS) -L$(ROOT)/system/lib64 -L$(ROOT)/apex/com.android.runtime/lib64/bionic -o $@ $^ -lartpalette -lbase -llog -llz4 -llzma -lsigchain -l:libz.so -l:libc++.so
 
 install: all
-	../scripts/install-parts.sh $(OUT)
+	API=$(API) ../scripts/install-parts.sh $(OUT)
 # what is in the repository, so that using the engine doesn't take the NDK and Google's source
 prebuilt: all
-	@for f in $(OUT)/lib*.so $(OUT)/dex2oat64; do $(BIN)/llvm-strip --strip-unneeded -o prebuilt/$$(basename $$f) $$f; done; ls -l prebuilt
+	@mkdir -p $(OWN)/prebuilt; for f in $(OUT)/lib*.so $(OUT)/dex2oat64; do $(BIN)/llvm-strip --strip-unneeded -o $(OWN)/prebuilt/$$(basename $$f) $$f; done; ls -l $(OWN)/prebuilt
 clean:
 	rm -rf $(O)
 .PHONY: all install prebuilt clean
@@ -147,5 +156,5 @@ clean:
 # Our change to ART, as one file. art-src/ is a git repository whose commits are Google's version.
 patch:
 	git -C $(SRC) add -N .
-	git -C $(SRC) diff > droidcrate.patch
+	git -C $(SRC) diff > $(OWN)/droidcrate.patch
 .PHONY: patch

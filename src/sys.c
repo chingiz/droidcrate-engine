@@ -378,6 +378,7 @@ SYS(prlimit64) {
     static const int8_t map[16] = {RLIMIT_CPU, RLIMIT_FSIZE, RLIMIT_DATA, RLIMIT_STACK, RLIMIT_CORE, RLIMIT_RSS, RLIMIT_NPROC,
         RLIMIT_NOFILE, RLIMIT_MEMLOCK, RLIMIT_AS, -1, -1, -1, -1, -1, -1};
     if (b > 15) return -22;
+    if (d && !part_writable(d)) return -14;  // Chromium finds out this way whether its memory is protected
     if (b == 7) {  // open files: macOS's limit has to stay high enough for ours
         if (d) ((uint64_t *)d)[0] = ((uint64_t *)d)[1] = 32768;
         return 0;
@@ -447,7 +448,7 @@ SYS(getitimer) {
 SYS(openat);
 SYS(openat2) { UNUSED; const uint64_t *how = (void *)c; return sys_openat(t, a, b, how[0], how[1], 0, 0); }
 SYS(sched_getparam) { UNUSED; if (!b) return -22; *(int *)b = 0; return 0; }
-SYS(getrandom) { UNUSED; arc4random_buf((void *)a, b); return (long)b; }
+SYS(getrandom) { UNUSED; if (c & ~7ull) return -22; arc4random_buf((void *)a, b); return (long)b; }
 SYS(sched_getaffinity) {
     UNUSED;
     if (b < 8) return -22;

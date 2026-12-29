@@ -21,6 +21,8 @@ probe() {   # probe NAME CLASS#METHOD
   else echo "FAIL  $1  ($((SECONDS - from)) s)  $(awk '/^Error in /{ getline; print; exit } /shortMsg=|INSTRUMENTATION_FAILED|Process crashed/{ print; exit }' <<<"$out" | cut -c1-200)"; fi
 }
 within 10 adb connect "$serial" >/dev/null
+# Right after the start, Android isn't ready for apps yet, see wait_booted in droidcrate
+sh_ 'i=0; until [ -d /sdcard/Android ] && [ -n "$(dumpsys backup)" ] || [ $i -ge 50 ]; do sleep 0.1; i=$((i + 1)); done'
 within 40 adb -s "$serial" install -r -g "$apks/debug/app-debug.apk" | grep -v "^Performing\|^Success"
 within 40 adb -s "$serial" install -r -g "$apks/androidTest/debug/app-debug-androidTest.apk" | grep -v "^Performing\|^Success"
 location="android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION"
@@ -47,11 +49,11 @@ if part location; then
   wait
 fi
 if part links; then
-  quiet resetEvents
-  sh_ am start -W -a android.intent.action.VIEW -d droidcrateprobe://open/42 >/dev/null; sleep 1
+  quiet resetEvents    # without -W: up to Android 10, it waits forever for an activity that ends at once
+  sh_ am start -a android.intent.action.VIEW -d droidcrateprobe://open/42 >/dev/null; sleep 2
   probe deep_link "$tests#deepLinkDelivered"
   quiet resetEvents
-  sh_ am start -W -a android.intent.action.VIEW -d droidcrateprobe://open/42 -p $pkg >/dev/null; sleep 1
+  sh_ am start -a android.intent.action.VIEW -d droidcrateprobe://open/42 -p $pkg >/dev/null; sleep 2
   probe deep_link_with_pkg "$tests#deepLinkDelivered"
 fi
 if part network; then

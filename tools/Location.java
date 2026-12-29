@@ -7,7 +7,8 @@ import java.lang.reflect.Method;
 /**
  * Says where the phone is, on versions of Android that have no command for it (before 12: `cmd location`).
  * It does what an app for false locations does, but as Android's shell user, so it asks the system directly:
- * the classes for apps want an app around them. These calls are the same from Android 7 to 11.
+ * the classes for apps want an app around them. These calls are the same from Android 7 to 10,
+ * and Android 11 wants one thing more: which part of the app asks. That may be null.
  */
 public class Location {
     public static void main(String[] args) throws Exception {
@@ -36,6 +37,7 @@ public class Location {
     private static void call(Object system, String name, Object... with) throws Exception {
         for (Method m : system.getClass().getMethods()) {
             if (!m.getName().equals(name)) continue;
+            with = java.util.Arrays.copyOf(with, m.getParameterTypes().length);
             try {
                 m.invoke(system, with);
             } catch (java.lang.reflect.InvocationTargetException e) {

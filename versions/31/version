@@ -1,0 +1,9 @@
+# Android 12 as Google publishes it for its emulator: https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml
+# (build SE1A.220621.001). Read by the scripts in scripts/.
+RELEASE=12
+IMAGE=arm64-v8a-31_r03.zip SIZE=635481190
+SHA256=75e18261311189a641b6880e4427d5f90b7c4e9b0cc7c4ff38c70b6f447b39d8
+DOWNLOAD="635 MB" DISK="2 GB"
+LIKE=33          # everything else about it is in versions/33
+RUNTIME_OF=35    # Android's runtime is that of this version
+ART=art/prebuilt ART_BUILD=build/art/out    # the parts of it that are ours: in the repository, or one's own build

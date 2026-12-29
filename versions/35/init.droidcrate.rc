@@ -1,4 +1,4 @@
-# Android 15 on droidcrate-engine: what init.ranchu.rc is for the emulator. The engine says androidboot.hardware=droidcrate,
+# Android 15 or 16 on droidcrate-engine: what init.ranchu.rc is for the emulator. The engine says androidboot.hardware=droidcrate,
 # so Android's own init.rc reads this file.
 
 on early-init

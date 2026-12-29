@@ -31,12 +31,12 @@ fi
 cp LICENSE THIRD-PARTY.md VERSION dist/README.md "$top/"
 cp scripts/{setup,license,get-android,install-parts,google}.sh scripts/{unpack,precompile,compile-old,get-dex,move-device}.py "$top/scripts/"
 cp -R art/prebuilt "$top/art/"
-mkdir "$top/art/24"; cp -R art/24/prebuilt "$top/art/24/"
+for v in 24 29 30 36; do mkdir "$top/art/$v"; cp -R "art/$v/prebuilt" "$top/art/$v/"; done
 cp -R openjdk-source "$top/"    # the source of the libraries under the GPL has to go out with them
 cp camera/LICENSE camera/NOTICE camera/droidcrate-camera camera/*.xml "$top/camera/"
 cp phone/droidcrate* "$top/phone/"
 cp google/*.xml "$top/google/"
-cp drivers/NOTICE drivers/droidcrate-display drivers/*.so "$top/drivers/"
+cp drivers/NOTICE drivers/droidcrate-* drivers/*.so "$top/drivers/"
 cp tools/droidcrate* "$top/tools/"
 cp -R versions/* "$top/versions/"
 

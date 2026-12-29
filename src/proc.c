@@ -91,6 +91,7 @@ static void mounts(FILE *f, bool info) {
     else fprintf(f, "/dev/root / ext4 ro,relatime 0 0\n");
     for (uint32_t i = 0; i < world->mounts_n; i++) {
         struct mount *m = &world->mounts[i], source = *m;
+        if (!mount_visible(m)) continue;
         if (m->bind) mount_of(m->from, &source);
         const char *how = m->image ? "ro" : "rw";
         const char *type = *m->type ? m->type : *source.type ? source.type : "ext4", *device = *m->device ? m->device : *source.device ? source.device : "none";
@@ -182,7 +183,7 @@ static int process_file(struct proc *p, int tid, const char *name, FILE *f) {
         return CONTROL;
     }
     if (!strncmp(name, "ns/", 3)) return listed("cgroup ipc mnt net pid user uts", name + 3) ? (f && !strcmp(name + 3, "mnt") ? fprintf(f, "%d%s", p->ns, p->own_mounts ? " own" : "") : 0, TEXT) : NONE;
-    if (!strncmp(name, "net/", 4)) return listed(net_files, name + 4) ? -1 : NONE;
+    if (!strncmp(name, "net/", 4)) return -1;  // net_file knows
     if (!listed(process_files, name)) return NONE;
     if (!f) return TEXT;
     if (IS("cmdline")) {
@@ -245,6 +246,11 @@ static int net_file(const char *name, FILE *f) {
         if (IS("/iface_stat_fmt")) { if (f) fputs("ifname total_skb_rx_bytes total_skb_rx_packets total_skb_tx_bytes total_skb_tx_packets\n", f); return TEXT; }
         return IS("/iface_stat_all") ? TEXT : NONE;
     }
+    if (IS("xt_quota")) return FOLDER;
+    if (!strncmp(name, "xt_quota/", 9)) {  // how much may still be sent, by name. Android 13 crashes if it can't set one.
+        if (f) fprintf(f, "%lld\n", INT64_MAX);
+        return CONTROL;
+    }
     if (!listed(net_files, name)) return NONE;
     if (!f) return TEXT;
     if (IS("dev")) fprintf(f, "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
@@ -286,6 +292,10 @@ static int general_file(const char *name, FILE *f) {
         static const char packed[] = "\037\213\010\000\000\000\000\000\000\003\001\037\000\340\377# CONFIG_VMAP_STACK is not set\012\273J\347\262\037\000\000";
         _Static_assert(sizeof packed == 54, "all of it");
         if (f) fwrite(packed, 1, sizeof packed, f);
+        return TEXT;
+    }
+    if (IS("wakelocks") && world->api < 30) {  // what keeps the phone awake: nothing. Without the file it complains all the time
+        if (f) fputs("name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n", f);
         return TEXT;
     }
     if (f && IS("filesystems")) fputs("nodev\tselinuxfs\n", f);

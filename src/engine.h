@@ -71,7 +71,7 @@ struct thread {
     bool no_restart;               // this call isn't repeated after a signal, whatever Android asked for
     uint32_t reply_port;           // where binder's answers arrive
     _Atomic uint32_t binder_wait;  // waiting for binder: whose, plus one
-    uint64_t step, step_back;      // one instruction that runs outside its page, and where it goes on
+    uint64_t step;                 // a page with instructions that can't run in their own (step_out)
     uint64_t fault[4];             // the last crash: pc, lr, fp, address
 };
 _Static_assert(offsetof(struct regs, sp) == REG_SP && offsetof(struct regs, pc) == REG_PC, "regs");
@@ -103,11 +103,16 @@ long program_exec(const char *path, char **argv, char **envp);
 bool patch_needed(uint64_t start, size_t len);
 void patch_drop_unused(uint64_t start, size_t len);
 bool mixed_fault(struct thread *t, ucontext_t *u);
+bool step_back(struct thread *t, ucontext_t *u);
 bool mixed_writable(void);
+bool part_writable(uint64_t at);
 // Rewrite freshly mapped code, still writable. The helper code goes to `pool` if it fits in `room`, or else somewhere near.
-int patch_code(uint64_t start, size_t len, uint64_t pool, size_t room);  // the size of what is at `pool`, 1: it is elsewhere, or -errno
-void patch_known(uint64_t start, size_t len, uint64_t pool, size_t pool_len);  // it was rewritten before
+int patch_code(uint64_t start, size_t len, uint64_t pool, size_t room, uint64_t tail, uint64_t tail_end);  // the size of what is at `pool`, 1: it is elsewhere, or -errno
+void patch_known(uint64_t start, size_t len, uint64_t pool, size_t pool_len, uint64_t tail, uint64_t tail_end);  // it was rewritten before
 bool patched_already(uint64_t start, size_t len);
+uint64_t patch_moved(uint64_t pc);     // where the copy of this code is that can run, or 0
+bool patch_often(uint64_t pc);         // is it called so often that its page should run instead of being writable?
+uint64_t patch_original(uint64_t pc);  // for an address in such a copy: which one Android knows
 void patch_forget(uint64_t start, size_t len, bool gone);  // the range is being unmapped, or only written to
 void patch_lock(void);
 void patch_unlock(void);
@@ -121,7 +126,7 @@ struct code {
     char path[1024];          // the macOS path of its source
 };
 bool cache_key(struct code *k, int fd, uint64_t at, uint64_t len, uint64_t off, uint64_t bytes, uint64_t pool);
-bool cache_map(struct code *k, uint64_t at, uint64_t pool, size_t room);
+bool cache_map(struct code *k, uint64_t at, uint64_t pool, size_t room, int prot);
 void cache_store(struct code *k, int source, uint64_t at, uint64_t pool, size_t pool_len);
 bool cache_source(const char *file, struct code *k);
 void cache_clean(void);
@@ -170,6 +175,7 @@ int mount_add(const struct mount *m);
 int mount_remove(const char *at, bool with_children);
 void mount_views_split(void);
 bool mount_of(const char *guest, struct mount *out);
+bool mount_visible(const struct mount *);              // for this process: /apex and /linkerconfig differ between views
 bool mount_of_type(const char *type);
 struct owner { uint32_t uid, gid; mode_t mode; bool packets; };    // as Android sees them; the mode says what kind of file it is
 struct stat;
@@ -222,6 +228,8 @@ long special_ioctl(int fd, struct file *f, uint32_t cmd, uint64_t arg);  // -100
 
 // socket.c
 void socket_adopt(int fd);
+void socket_leaves(int fd, uint64_t which);  // both in binder.c
+void socket_arrives(uint64_t which);
 long packet_read(struct thread *t, int fd, void *buf, uint64_t len);
 long packet_write(struct thread *t, int fd, const void *buf, uint64_t len);
 long packet_waiting(int fd);

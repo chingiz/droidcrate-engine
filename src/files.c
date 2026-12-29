@@ -400,6 +400,7 @@ long file_write(int fd, struct file *f, const void *buf, uint64_t len) {
 
 SYS(inotify_init1) {
     UNUSED;
+    if (a & ~(uint64_t)(L_CLOEXEC | L_NONBLOCK)) return -22;
     int fd = kqueue();
     if (fd < 0) return err(-1);
     return file_add(fd, FILE_WATCH, a, keep_new(4)) ? fd : -24;

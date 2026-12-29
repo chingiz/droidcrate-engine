@@ -279,7 +279,9 @@ int main() {
     auto add = binder<binder_status_t(AIBinder *, const char *)>("AServiceManager_addService");
     auto memory = ndk::SharedRefBase::make<Allocator>();
     auto composer = ndk::SharedRefBase::make<Composer>();
-    if (add(memory->asBinder().get(), "android.hardware.graphics.allocator.IAllocator/default") != STATUS_OK) return 1;
+    // Android 13 and older don't know this kind, and versions/N/vintf/ doesn't list it: they get their memory from mapper2.cpp
+    const char *name = "android.hardware.graphics.allocator.IAllocator/default";
+    if (binder<bool(const char *)>("AServiceManager_isDeclared")(name) && add(memory->asBinder().get(), name) != STATUS_OK) return 1;
     if (add(composer->asBinder().get(), "android.hardware.graphics.composer3.IComposer/default") != STATUS_OK) return 1;
     binder<void()>("ABinderProcess_joinThreadPool")();
 }

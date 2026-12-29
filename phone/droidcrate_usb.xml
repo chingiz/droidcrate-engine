@@ -1,0 +1,4 @@
+<permissions>
+    <!-- Every phone has it. Android only starts its USB service with it, and Android 14's Settings crashes without that -->
+    <feature name="android.hardware.usb.accessory" />
+</permissions>

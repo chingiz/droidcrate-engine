@@ -92,8 +92,10 @@ void dirs_after_clone(void) {  // macOS's part of them stayed behind
 
 SYS(memfd_create) {
     UNUSED;
+    if (b & ~31ull) return -22;  // asked for with all bits, to find out whether there is such a call
     int fd = temp_file("", 0);
     if (fd >= 0 && !(b & 1)) fcntl(fd, F_SETFD, 0);
+    if (fd >= 0 && !(b & 2)) fsetxattr(fd, "seals", &(uint32_t){1}, 4, 0, 0);  // no seals wanted, so it's sealed against them
     return fd;
 }
 
@@ -199,17 +201,31 @@ bool ashmem_empty(int fd) {
 static long ashmem_ioctl(int fd, uint32_t what, uint64_t arg) {
     struct stat s;
     uint32_t seals = seals_of(fd);
-    if (!is_ashmem(fd) || fstat(fd, &s) < 0) return -25;
+    if (fstat(fd, &s) < 0) return -25;
+    if (!is_ashmem(fd)) {  // a memfd answers most of these questions, too, and Android 16 only uses memfds that do
+        char path[1024];
+        if (!S_ISREG(s.st_mode) || s.st_nlink || fcntl(fd, F_GETPATH, path) < 0 || !strstr(path, "/dce.")) return -25;
+        switch (what & 0xff) {
+        case 1: case 3: return -22;  // it got both when it was made
+        case 2: memset((char *)arg, 0, 256); strcpy((char *)arg, "shared"); return 0;
+        case 5:
+            if (arg & 2 || seals & 24) return arg & 2 && seals & 24 ? -22 : 0;
+            if (seals & 1) return -1;
+            seals |= 16;
+            return err(fsetxattr(fd, "seals", &seals, sizeof seals, 0, 0));
+        case 6: return seals & 24 ? 5 : 7;
+        }
+    }
     switch (what & 0xff) {
     case 1: return err(fsetxattr(fd, "ashmem", (char *)arg, strnlen((char *)arg, 255) + 1, 0, 0));
     case 2: memset((char *)arg, 0, 256); fgetxattr(fd, "ashmem", (char *)arg, 255, 0, 0); return 0;
     case 3: return err(ftruncate(fd, (off_t)arg));
     case 4: return s.st_size;
     case 5:  // what may be mapped from now on: it can only get less
-        if (arg & 2 && seals & 16) return -22;
-        if (!(arg & 2)) { seals |= 24; return err(fsetxattr(fd, "seals", &seals, sizeof seals, 0, 0)); }
-        return 0;
-    case 6: return seals & 16 ? 5 : 7;
+        if (arg & seals >> 8 & 7) return -22;
+        seals |= (~arg & 7) << 8 | (arg & 2 ? 0 : 24);
+        return err(fsetxattr(fd, "seals", &seals, sizeof seals, 0, 0));
+    case 6: return ~seals >> 8 & 7;
     case 7: case 8: return 0;   // it is never thrown away
     case 9: return 1;
     case 10: return 0;
@@ -222,7 +238,7 @@ static long device_open(uint32_t number, int flags, uint64_t linux_flags) {
     char path[1100];
     flags &= ~(O_CREAT | O_EXCL | O_TRUNC);
     switch (number) {
-    case 0x103: case 0xf900: host = "/dev/null"; break;  // 0xf900: /dev/dma_heap/system, which is all in ioctl
+    case 0x103: case 0xf900: case 0xa39: host = "/dev/null"; break;  // /dev/dma_heap/system and /dev/ion, which are all in ioctl
     case 0x105: case 0x107: host = "/dev/zero"; break;
     case 0x108: case 0x109: case 0xab7: host = "/dev/urandom"; break;
     case 0x500: host = "/dev/tty"; break;
@@ -388,7 +404,7 @@ static long copied(int from, long to) { if (to >= 0) file_copy(from, (int)to); r
 SYS(dup) { UNUSED; return copied((int)a, err(dup((int)a))); }
 SYS(dup3) {
     UNUSED;
-    if (a == b) return -22;
+    if (a == b || c & ~(uint64_t)O_LINUX_CLOEXEC) return -22;
     if (fcntl((int)a, F_GETFD) < 0) return -9;
     dir_drop((int)b);
     file_close((int)b);
@@ -398,6 +414,7 @@ SYS(dup3) {
 }
 SYS(pipe2) {
     UNUSED;
+    if (b & ~(uint64_t)(O_LINUX_CLOEXEC | O_LINUX_NONBLOCK | 040000)) return -22;
     int p[2];
     if (pipe(p) < 0) return err(-1);
     for (int i = 0; i < 2; i++) {
@@ -436,7 +453,7 @@ SYS(fcntl) {
     case 1032: return 65536;      // F_GETPIPE_SZ
     case 1033: case 1034: {       // F_ADD_SEALS, F_GET_SEALS: kept with the file; mmap and ftruncate respect them
         uint32_t seals = seals_of(fd);
-        if (b == 1034) return seals;
+        if (b == 1034) return seals & 0xff;
         if (seals & 1) return -1;
         seals |= (uint32_t)c;
         fsetxattr(fd, "seals", &seals, sizeof seals, 0, 0);
@@ -549,7 +566,7 @@ SYS(fstat) {
     owner_settle((int)a, NULL, &s);
     struct linux_stat *out = (void *)b;
     stat_out(&s, out);
-    if (S_ISCHR(out->mode) && S_ISREG(s.st_mode) && is_ashmem((int)a)) out->rdev = 0xa3a;
+    if (S_ISCHR(out->mode) && S_ISREG(s.st_mode) && is_ashmem((int)a)) { out->rdev = 0xa3a; out->dev = 5; }  // as /dev has it: Chromium compares
     return 0;
 }
 SYS(newfstatat) {
@@ -584,7 +601,7 @@ SYS(newfstatat) {
     owner_settle(-1, p.host, &s);
     stat_out(&s, out);
     struct mount m;
-    if (world->api < 30 && mount_of(p.guest, &m) && !strcmp(m.type, "fuse") && !strcmp(m.at, p.guest)) out->dev = 0x100 + m.id;  // Android waits for this to change
+    if (world->api < 30 && mount_of(p.guest, &m) && (!strcmp(m.type, "fuse") || !strcmp(m.type, "sdcardfs")) && !strcmp(m.at, p.guest)) out->dev = 0x100 + m.id;  // Android waits for this to change
     return 0;
 }
 SYS(statx) {
@@ -854,9 +871,15 @@ SYS(symlinkat) {
 }
 SYS(linkat) {
     UNUSED;
-    if (e & AT_LINUX_EMPTY_PATH || !strncmp((const char *)b, "/proc/self/fd/", 14)) return -18;
-    HOST(from, a, b, P_NOFOLLOW);
     HOST_NEW(to, c, d);
+    if (e & AT_LINUX_EMPTY_PATH || !strncmp((const char *)b, "/proc/self/fd/", 14)) {  // another name for an open file: how Android keeps its reports
+        char open_file[1024];
+        struct stat s;
+        int fd = e & AT_LINUX_EMPTY_PATH ? (int)a : atoi((const char *)b + 14);
+        if (fstat(fd, &s) < 0 || !S_ISREG(s.st_mode) || !s.st_nlink || fcntl(fd, F_GETPATH, open_file) < 0) return -18;
+        return err(link(open_file, to));
+    }
+    HOST(from, a, b, P_NOFOLLOW);
     return err(link(from, to));
 }
 SYS(renameat2) {
@@ -939,6 +962,16 @@ static const int8_t cc_map[17] = {VINTR, VQUIT, VERASE, VKILL, VEOF, VTIME, VMIN
 #define TO_LINUX(v, map) ({ uint32_t o_ = 0; for (size_t i_ = 0; i_ < sizeof map / sizeof *map; i_++) if (((v) & map[i_].mac_bit) == map[i_].mac_bit) o_ |= map[i_].linux_bit; o_; })
 #define TO_MAC(old, v, map) ({ tcflag_t o_ = (old); for (size_t i_ = 0; i_ < sizeof map / sizeof *map; i_++) { o_ &= ~map[i_].mac_bit; if (((v) & map[i_].linux_bit) == map[i_].linux_bit) o_ |= map[i_].mac_bit; } o_; })
 
+// Memory to share with devices, which the codecs work with. There are no devices, so it's like a memfd.
+static long media_memory(uint64_t len, bool cloexec) {
+    if (!len || len > 1ull << 32) return -22;
+    int memory = temp_file(NULL, 0);
+    if (memory < 0) return memory;
+    if (ftruncate(memory, (off_t)((len + 4095) & ~4095ull)) < 0) { long r = err(-1); close(memory); return r; }
+    if (!cloexec) fcntl(memory, F_SETFD, 0);
+    return memory;
+}
+
 SYS(ioctl) {
     UNUSED;
     int fd = (int)a;
@@ -980,14 +1013,17 @@ SYS(ioctl) {
     case 0x5411: { int n = 0; socklen_t size = sizeof n; if (getsockopt(fd, SOL_SOCKET, SO_NWRITE, &n, &size) < 0 && ioctl(fd, TIOCOUTQ, &n) < 0) return -25; *(int *)c = n; return 0; }  // not sent yet
     case 0x541b: if (s && s->kind == FILE_PACKET) { *(int *)c = (int)packet_waiting(fd); return 0; } return err(ioctl(fd, FIONREAD, c));
     case 0x5421: if (s && s->kind != FILE_EVENT && s->kind != FILE_PACKET && s->kind != FILE_NETLINK && s->kind != FILE_FUSE) { s->nonblock = *(int *)c != 0; return 0; } return err(ioctl(fd, FIONBIO, c));
-    // Memory to share with devices, which the codecs work with. There are no devices, so it's like a memfd.
-    case 0xc0184800: {
+    case 0xc0184800: {  // DMA_HEAP_IOCTL_ALLOC
         struct { uint64_t len; uint32_t fd, fd_flags; uint64_t heap_flags; } *h = (void *)c;
-        if (!h->len || h->len > 1ull << 32) return -22;
-        int memory = temp_file(NULL, 0);
+        long memory = media_memory(h->len, h->fd_flags & 02000000);
         if (memory < 0) return memory;
-        if (ftruncate(memory, (off_t)((h->len + 4095) & ~4095ull)) < 0) { long r = err(-1); close(memory); return r; }
-        if (!(h->fd_flags & 02000000)) fcntl(memory, F_SETFD, 0);
+        h->fd = (uint32_t)memory;
+        return 0;
+    }
+    case 0xc0184900: {  // ION_IOC_ALLOC, the same up to Android 11
+        struct { uint64_t len; uint32_t heaps, flags, fd, unused; } *h = (void *)c;
+        long memory = media_memory(h->len, true);
+        if (memory < 0) return memory;
         h->fd = (uint32_t)memory;
         return 0;
     }

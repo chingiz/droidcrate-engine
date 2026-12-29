@@ -1,0 +1,116 @@
+a program
+its code and data are in one page                    ok
+a call to another library                            ok
+  back to where the caller expects it                ok
+  through a register                                 ok
+  through x30                                        ok
+a jump out                                           ok
+cbz                                                  ok
+tbz                                                  ok
+b.ne                                                 ok
+adr, adrp                                            ok
+constants between the code                           ok
+  for floating point                                 ok
+a table of jumps                                     ok
+a system call                                        ok
+the thread's own memory                              ok
+the page is still written to                         ok
+dladdr knows it                                      ok
+the callers are found through it                     ok
+a crash that a handler repairs                       ok
+a million calls and writes                           ok
+  are fast                                           ok
+a million calls through a pointer                    ok
+  are fast                                           ok
+  with writes between them                           ok
+  and in another thread                              ok
+a loop with calls in that page                       ok
+  in four threads                                    ok
+a library
+its code and data are in one page                    ok
+a call to another library                            ok
+  back to where the caller expects it                ok
+  through a register                                 ok
+  through x30                                        ok
+a jump out                                           ok
+cbz                                                  ok
+tbz                                                  ok
+b.ne                                                 ok
+adr, adrp                                            ok
+constants between the code                           ok
+  for floating point                                 ok
+a table of jumps                                     ok
+a system call                                        ok
+the thread's own memory                              ok
+the page is still written to                         ok
+dladdr knows it                                      ok
+the callers are found through it                     ok
+a crash that a handler repairs                       ok
+a million calls and writes                           ok
+  are fast                                           ok
+a million calls through a pointer                    ok
+  are fast                                           ok
+  with writes between them                           ok
+  and in another thread                              ok
+a loop with calls in that page                       ok
+  in four threads                                    ok
+closed: 0
+a library
+its code and data are in one page                    ok
+a call to another library                            ok
+  back to where the caller expects it                ok
+  through a register                                 ok
+  through x30                                        ok
+a jump out                                           ok
+cbz                                                  ok
+tbz                                                  ok
+b.ne                                                 ok
+adr, adrp                                            ok
+constants between the code                           ok
+  for floating point                                 ok
+a table of jumps                                     ok
+a system call                                        ok
+the thread's own memory                              ok
+the page is still written to                         ok
+dladdr knows it                                      ok
+the callers are found through it                     ok
+a crash that a handler repairs                       ok
+a million calls and writes                           ok
+  are fast                                           ok
+a million calls through a pointer                    ok
+  are fast                                           ok
+  with writes between them                           ok
+  and in another thread                              ok
+a loop with calls in that page                       ok
+  in four threads                                    ok
+in a larger file: loaded
+a library
+its code and data are in one page                    ok
+a call to another library                            ok
+  back to where the caller expects it                ok
+  through a register                                 ok
+  through x30                                        ok
+a jump out                                           ok
+cbz                                                  ok
+tbz                                                  ok
+b.ne                                                 ok
+adr, adrp                                            ok
+constants between the code                           ok
+  for floating point                                 ok
+a table of jumps                                     ok
+a system call                                        ok
+the thread's own memory                              ok
+the page is still written to                         ok
+dladdr knows it                                      ok
+the callers are found through it                     ok
+a crash that a handler repairs                       ok
+a million calls and writes                           ok
+  are fast                                           ok
+a million calls through a pointer                    ok
+  are fast                                           ok
+  with writes between them                           ok
+  and in another thread                              ok
+a loop with calls in that page                       ok
+  in four threads                                    ok
+it's in a few pieces                                 ok
+0 failed

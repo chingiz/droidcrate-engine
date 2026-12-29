@@ -1,0 +1,2 @@
+# The engine shows all folders from the start. init wants at least one line, and "recoveryonly" makes it skip this one.
+/dev/block/data    /data    ext4    defaults    recoveryonly

@@ -23,6 +23,18 @@
 
 struct loop { int number; };
 static void loop_note(int number, char out[1100]) { snprintf(out, 1100, "%s/loop/%d", opt.run, number); }
+// Android's apexd reads this when it is started again, to see which packages are there. Without it Android itself can't
+// start again after a crash.
+static void loop_backing(int number, const char *host) {
+    char path[1200], guest[1024];
+    snprintf(path, sizeof path, "%s/sys/block/loop%d/loop", opt.run, number);
+    if (host) mkdir(path, 0755);
+    strlcat(path, "/backing_file", sizeof path);
+    FILE *f = host && path_guest(host, guest) > 0 ? fopen(path, "we") : NULL;
+    if (!f) { unlink(path); return; }
+    fprintf(f, "%s\n", guest);
+    fclose(f);
+}
 
 long special_open(uint32_t number, uint64_t flags) {
     if (number == 0xae5) return fuse_open(flags);
@@ -44,6 +56,7 @@ static long loop_set(int number, int fd) {
     if (out < 0) return err(-1);
     write(out, host, strlen(host));
     close(out);
+    loop_backing(number, host);
     return 0;
 }
 
@@ -60,7 +73,7 @@ long special_ioctl(int fd, struct file *f, uint32_t cmd, uint64_t arg) {
     case 0x4c81: return (long)arg;
     case 0x4c00: return loop_set(number, (int)arg);
     case 0x4c0a: return loop_set(number, (int)((struct loop_config *)arg)->fd);
-    case 0x4c01: return err(unlink(note_));
+    case 0x4c01: loop_backing(number, NULL); return err(unlink(note_));
     case 0x4c04: return access(note_, F_OK) ? -6 : 0;
     case 0x4c05: {
         if (access(note_, F_OK)) return -6;
@@ -118,6 +131,8 @@ SYS(mount) {
         if (strlen(source.canon) >= sizeof m.from) return -36;
         m.bind = true;
         strlcpy(m.from, source.canon, sizeof m.from);
+        struct mount below;
+        if (mount_of(source.guest, &below) && !strcmp(below.type, "sdcardfs")) strlcpy(m.type, below.type, sizeof m.type);
         r = mount_add(&m);
         if (!r && d & MS_MOVE) mount_remove(source.canon, true);
         return r;
@@ -145,6 +160,11 @@ SYS(mount) {
         strlcpy(m.from, "/data/media", sizeof m.from);
         if (!(r = mount_add(&m))) fuse_hello(atoi(fd + 3));
         return r;
+    }
+    if (!strcmp(type, "sdcardfs")) {  // the same in Android 10, by a file system of the kernel's
+        m.bind = true;
+        strlcpy(m.from, "/data/media", sizeof m.from);
+        return mount_add(&m);
     }
     bool known = !strcmp(type, "tmpfs") || !strcmp(type, "cgroup2") || !strcmp(type, "configfs") || !strcmp(type, "tracefs") || !strcmp(type, "debugfs") || !strcmp(type, "bpf")
         || !strcmp(type, "pstore") || !strcmp(type, "fusectl") || !strcmp(type, "functionfs") || !strcmp(type, "ramfs");

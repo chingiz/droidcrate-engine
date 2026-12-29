@@ -18,6 +18,11 @@ writable and executable at once                      ok
   changed, then only executable                      ok
 mapped writable and executable                       ok
   works                                              ok
+  adds to a number in its own page                   ok
+  exchanges it                                       ok
+  not if it's another                                ok
+  the other way round                                ok
+  four threads at once                               ok
 one view to write, one to run                        ok
   works                                              ok
   another page                                       ok

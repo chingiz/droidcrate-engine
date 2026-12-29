@@ -29,6 +29,31 @@ make -C art patch prebuilt  # after changing art-src/: update droidcrate.patch a
   mapped instead of read, and processes share them.
 - `dex2oat`, which compiles ahead of time, writes boot images with their objects at the moved heap's addresses.
 
+## Android 12 to 14
+
+They have no runtime of their own here. Since Android 12 the runtime is a package that Google updates on phones by itself, so
+Android 15's runs on them as well: `scripts/get-android.sh` puts that package, with our files in it, in place of theirs.
+
+## Android 16
+
+Android 16's libraries need the runtime of Android 16. `36/` has the same change for it, and it is built with the same files:
+
+```sh
+./scripts/fetch-art.sh 36
+make -C art API=36          # also with install, patch and prebuilt
+```
+
+## Android 11 and 10
+
+Their runtimes are a step between those of 7.0 and 12, and close enough to each other to share one build file: `30/` has it, and
+`29/` only the change for Android 10. `./scripts/fetch-art.sh 30`, then `make -C art/30`, `make -C art/30 patch prebuilt`; with 29
+and `API=29` for Android 10. The idea is the same. What else is special:
+
+- As for 7.0, they are built with today's compiler and its C++ library, whose names are changed to those that Android uses.
+- Android 11 divides the boot image into several files, which have to lie in the order that ART expects.
+- Their compiled code reads the state of a class with an instruction that takes its address as it is, so the reference becomes an
+  address before (`GenerateClassInitializationCheck`).
+
 ## Android 7.0
 
 `24/` is the same for Android 7.0: `./scripts/fetch-art.sh 24`, then `make -C art/24`, `make -C art/24 patch prebuilt`. That ART is a

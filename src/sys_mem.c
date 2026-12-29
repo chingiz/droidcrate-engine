@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
+#include "elf.h"
 #include "world.h"
 
 #define L_SHARED 1
@@ -65,9 +66,9 @@ static struct spare *spare_of(uint64_t at, uint64_t len) {
     return NULL;
 }
 // Rewrite code, with the helper code in front of the reservation if there is room
-static int patch_here(uint64_t from, uint64_t len) {
+static int patch_here(uint64_t from, uint64_t len, uint64_t tail, uint64_t tail_end) {
     struct spare *s = spare_of(from, len);
-    int r = patch_code(from, len, s ? s->from + s->used : 0, s ? s->room - s->used : 0);
+    int r = patch_code(from, len, s ? s->from + s->used : 0, s ? s->room - s->used : 0, tail, tail_end);
     if (r > 1) s->used += (uint64_t)r;
     return r;
 }
@@ -164,9 +165,8 @@ static void mixed_remove(uint64_t from, uint64_t to) {
         else mixes[i].to = mixes[i].from = 0;
     }
 }
-static long mixed_put(uint64_t from, uint64_t to, bool view) {
+static long mixed_note(uint64_t from, uint64_t to, bool view) {
     mixed_remove(from, to);
-    patch_forget(from, to - from, false);
     int i = 0;
     while (i < mix_count && mixes[i].to) i++;
     if (i == 512) return -12;
@@ -174,7 +174,12 @@ static long mixed_put(uint64_t from, uint64_t to, bool view) {
     mixes[i].view = view;
     mixes[i].to = to;
     if (i == mix_count) mix_count++;
-    return err(mprotect((void *)from, to - from, view ? PROT_READ : PROT_READ | PROT_WRITE));
+    return 0;
+}
+static long mixed_put(uint64_t from, uint64_t to, bool view) {
+    patch_forget(from, to - from, false);
+    long r = mixed_note(from, to, view);
+    return r ? r : err(mprotect((void *)from, to - from, view ? PROT_READ : PROT_READ | PROT_WRITE));
 }
 static long mixed_add(uint64_t from, uint64_t to) { return mixed_put(from, to, false); }
 // The kernel couldn't write to a system call's arguments: maybe because of us. True if it's worth another try.
@@ -186,26 +191,115 @@ bool mixed_writable(void) {
     }
     return any;
 }
+// Code that writes to its own page: that instruction runs in a page of its own, from where a breakpoint leads back.
+// If it's the second half of ldxr/stxr, the first half comes along: the store only works if nothing at all has happened
+// since the load, so with a signal in between it would fail forever.
+struct step { uint32_t touch[16], code[64], exits[40]; uint64_t back[40], outer; };
+
+// The bits of a branch that say how far, and that distance
+static int branch(uint32_t c, int *low, int64_t *far) {
+    int bits = (c & 0xff000010) == 0x54000000 || (c & 0x7e000000) == 0x34000000 ? 19 : (c & 0x7e000000) == 0x36000000 ? 14 : (c & 0xfc000000) == 0x14000000 ? 26 : 0;
+    *low = bits == 26 ? 0 : 5;
+    if (bits) *far = (int32_t)(c << (32 - bits - *low)) >> (32 - bits);
+    return bits;
+}
+static bool halves(uint32_t load, uint32_t store) { return (load & 0xffe003e0) == ((store & 0xffe003e0) | 1 << 22); }
+// The code around the store at `at` that has both halves; returns where the load is.
+static const uint32_t *pair_find(const uint32_t *at, const uint32_t **from, const uint32_t **last) {
+    if ((*at & 0x3fc00000) != 0x08000000 || (*at >> 21 & 1 && !(*at >> 31))) return NULL;  // not stxr, stlxr, stxp, stlxp
+    struct vm_region_submap_info_64 i;
+    uint64_t low = PAGE_DOWN((uint64_t)at), high = low + PAGE, a, b;
+    if (region_at(low - PAGE, &i, &a, &b) && a < low && i.protection & PROT_READ) low -= PAGE;
+    int before = 0, after = 0, far_low;
+    for (int n = 1; n < 24 && !before && (uint64_t)(at - n) >= low; n++) if (halves(at[-n], *at)) before = n;
+    for (int n = 1; n < 24 && !after && (uint64_t)(at + n) < high; n++) if (halves(at[n], *at)) after = n;
+    // The load may come behind the store. Then a branch behind that leads back to the store, or a little before it.
+    for (int n = after + 1; after && n < after + 16 && (uint64_t)(at + n) < high; n++) {
+        int64_t far;
+        if (!branch(at[n], &far_low, &far) || n + far > 0 || n + far < -8 || (before && n + far <= -before)) continue;
+        *from = at + n + far;
+        *last = at + n;
+        return at + after;
+    }
+    *from = at - before;
+    *last = at;
+    return before ? *from : NULL;
+}
+static bool step_out(struct thread *t, uint64_t pc, uint64_t data, uint64_t *to) {
+    const uint32_t *at = (const uint32_t *)pc, *from = at, *last = at, *load = pair_find(at, &from, &last);
+    struct step *s = mmap((void *)place, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (s == MAP_FAILED) return false;
+again:;
+    if (!load) from = last = load = at;
+    int n = (int)(last - from) + 1, exits = 1, low;
+    s->back[0] = (uint64_t)(last + 1);
+    for (int i = 0; i < n; i++) {
+        uint32_t c = from[i];
+        int64_t far;
+        int bits = branch(c, &low, &far);
+        bool leaves = bits && (i + far < 0 || i + far >= n);
+        if (leaves && exits < 40) {
+            uint32_t mask = (1u << bits) - 1;
+            s->back[exits] = (uint64_t)(from + i + far);
+            c = (c & ~(mask << low)) | ((uint32_t)(&s->exits[exits++] - &s->code[i]) & mask) << low;
+        } else if (leaves || (n > 1 && !bits && ((c & 0x1f000000) == 0x10000000 || (c & 0x3b000000) == 0x18000000 || (c & 0x7c000000) == 0x14000000 || (c & 0xfe000000) == 0xd6000000))) {
+            load = NULL;  // it needs its place: then only the store
+            goto again;
+        }
+        s->code[i] = c;
+    }
+    s->code[n] = 0x14000000 | (uint32_t)(&s->exits[0] - &s->code[n]);
+    for (int i = 0; i < exits; i++) s->exits[i] = 0xd4200000;  // brk
+    // macOS stops the first write to a page that was just made writable, which would end the pair as well. So this writes
+    // to it before: adds 0, with two registers put aside.
+    const uint32_t touch[] = {
+        0xa9bf47f0,  // stp x16, x17, [sp, #-16]!
+        0xd2800010 | (uint32_t)(data & 0xffff) << 5, 0xf2a00010 | (uint32_t)(data >> 16 & 0xffff) << 5,  // x16 = data
+        0xf2c00010 | (uint32_t)(data >> 32 & 0xffff) << 5, 0xf2e00010 | (uint32_t)(data >> 48) << 5,
+        0xd2800011, 0x38310211,  // mov x17, #0; ldaddb w17, w17, [x16]
+        0xa8c147f0,  // ldp x16, x17, [sp], #16
+        0x14000000 | (uint32_t)(s->code + (load - from) - (s->touch + 8)),
+    };
+    memcpy(s->touch, touch, sizeof touch);
+    s->outer = t->step;
+    mprotect(s, PAGE, PROT_READ | PROT_EXEC);
+    sys_icache_invalidate(s, sizeof *s);
+    t->step = (uint64_t)s;
+    *to = (uint64_t)(n > 1 ? s->touch : s->code);
+    return true;
+}
+bool step_back(struct thread *t, ucontext_t *u) {
+    struct step *s = (void *)t->step;
+    int64_t i = (int64_t)(u->uc_mcontext->__ss.__pc - (uint64_t)s->exits) / 4;
+    if (i < 0 || i >= 40) return false;
+    u->uc_mcontext->__ss.__pc = s->back[i];
+    t->step = s->outer;
+    munmap(s, PAGE);
+    return true;
+}
 static bool run_page(uint64_t page);
-// In the signal handler. Code that writes to its own page gets that one instruction run elsewhere.
+static void run_tail(uint64_t page);
+// In the signal handler
 bool mixed_fault(struct thread *t, ucontext_t *u) {
     uint64_t esr = u->uc_mcontext->__es.__esr, kind = esr >> 26, pc = u->uc_mcontext->__ss.__pc;
     uint64_t page = PAGE_DOWN(kind == 0x20 ? pc : u->uc_mcontext->__es.__far);
+    if (kind == 0x20) {
+        uint64_t moved = patch_moved(pc);
+        if (moved) {
+            if (patch_often(pc)) run_tail(page);
+            u->uc_mcontext->__ss.__pc = moved;
+            return true;
+        }
+    }
     int i = 0;
     while (i < mix_count && !(page >= mixes[i].from && page < mixes[i].to)) i++;
     if (i == mix_count) return false;
     if (kind == 0x20) return run_page(page);
     if (kind != 0x24 || mixes[i].view || !(esr & 64)) return false;
     if (page == PAGE_DOWN(pc) && t) {
-        uint32_t *step = mmap((void *)place, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (step == MAP_FAILED) return false;
-        step[0] = *(uint32_t *)pc;
-        step[1] = 0xd4200000;  // brk
-        mprotect(step, PAGE, PROT_READ | PROT_EXEC);
-        sys_icache_invalidate(step, 8);
-        t->step = (uint64_t)step;
-        t->step_back = pc + 4;
-        u->uc_mcontext->__ss.__pc = (uint64_t)step;
+        uint64_t to;
+        if (!step_out(t, pc, u->uc_mcontext->__es.__far, &to)) return false;
+        u->uc_mcontext->__ss.__pc = to;
     }
     return !mprotect((void *)page, PAGE, PROT_READ | PROT_WRITE);
 }
@@ -261,6 +355,16 @@ static void part_mark(struct part *p, uint64_t from, uint64_t to, uint8_t prot) 
     }
 }
 
+// Whether a program may write at this address, as far as we know better than macOS.
+bool part_writable(uint64_t at) {
+    if (!part_count) return true;
+    pthread_mutex_lock(&parts_lock);
+    struct part *p = *slot(PAGE_DOWN(at));
+    uint8_t prot = p ? p->prot[at % PAGE / 4096] : PROT_WRITE;
+    pthread_mutex_unlock(&parts_lock);
+    return prot != GONE && prot & PROT_WRITE;
+}
+
 // Make the real page match its quarters.
 static long part_apply(struct part *p) {
     int prot = 0, live = 0;
@@ -269,9 +373,23 @@ static long part_apply(struct part *p) {
     bool same = p->prot[0] == p->prot[1] && p->prot[1] == p->prot[2] && p->prot[2] == p->prot[3];
     if (same) drop(slot(page));
     if (!live) return err(munmap((void *)page, PAGE));
-    if (prot & PROT_WRITE && prot & PROT_EXEC) return mixed_add(page, page + PAGE);
+    if (prot & PROT_WRITE && prot & PROT_EXEC) {
+        if (!patch_moved(page)) return mixed_add(page, page + PAGE);
+        prot = PROT_READ | PROT_WRITE;  // its code runs elsewhere
+    }
     if (mix_count) mixed_remove(page, page + PAGE);
     return err(mprotect((void *)page, PAGE, prot));
+}
+
+// The end of a library's code, whose copy is called through pointers all the time (tables of functions are often there),
+// and which nobody writes to: now it runs itself, and the next one to write to the data behind it has to wait.
+static void run_tail(uint64_t page) {
+    pthread_mutex_lock(&parts_lock);
+    struct part *p = part_count ? *slot(page) : NULL;
+    int prot = 0;
+    for (int q = 0; p && q < 4; q++) if (p->prot[q] != GONE) prot |= p->prot[q];
+    if (prot & PROT_WRITE && prot & PROT_EXEC && !mixed_note(page, page + PAGE, false)) mprotect((void *)page, PAGE, PROT_READ | PROT_EXEC);
+    pthread_mutex_unlock(&parts_lock);
 }
 
 // A page that was written to is about to run
@@ -288,7 +406,7 @@ static bool run_page(uint64_t page) {
             ok = !mprotect((void *)page, PAGE, PROT_READ | PROT_WRITE);
             if (!ok) break;
             patch_drop_unused(from, len);
-            ok = patch_code(from, len, 0, 0) >= 0;
+            ok = patch_code(from, len, 0, 0, 0, 0) >= 0;
         }
         ok = ok && !mprotect((void *)page, PAGE, PROT_READ | PROT_EXEC);
     }
@@ -338,12 +456,51 @@ static long map_shared_code(uint64_t want, uint64_t len, int prot, int flags, in
     return r < 0 ? r : (long)at;
 }
 
+// Where the code of this library, about to be mapped at `at`, shares its last Mac page with data that can be written
+static uint64_t tail_of(int fd, uint64_t at, uint64_t off, const struct spare *s, uint64_t *tail_end) {
+    char file[4096];
+    mach_vm_size_t got = 0;
+    if (at == s->start) got = (mach_vm_size_t)pread(fd, file, sizeof file, (off_t)off);
+    else mach_vm_read_overwrite(mach_task_self(), s->start, sizeof file, (mach_vm_address_t)file, &got);  // the linker has mapped it before
+    const struct ehdr *h = (void *)file;
+    if (got != sizeof file || !elf_is_arm64(h) || h->phoff + h->phnum * sizeof(struct phdr) > sizeof file) return 0;
+    const struct phdr *ph = (void *)(file + h->phoff);
+    uint64_t base = 0, end = 0, tail = 0;
+    for (int i = 0; i < h->phnum; i++) {
+        if (ph[i].type != PT_LOAD) continue;
+        if (!base) base = s->start - (ph[i].vaddr & ~4095ull);
+        uint64_t from = base + ph[i].vaddr;
+        if (ph[i].flags & 1 && at >= PAGE_DOWN(from) && at < from + ph[i].filesz) end = from + (ph[i].filesz & ~3ull);  // its first page may be mapped by itself
+        else if (end && ph[i].flags & 2 && from >= end && PAGE_DOWN(from) < end) { tail = PAGE_DOWN(from); break; }
+    }
+    *tail_end = end;
+    return tail >= at ? tail : 0;
+}
+
+// Whole Mac pages with a part of a file that starts within one of its Mac pages, so that macOS can't map it. It's a copy,
+// and if it's large and constant, all processes share it.
+static long map_shifted(uint64_t at, uint64_t len, int prot, int flags, int fd, uint64_t off, uint64_t bytes) {
+    struct code k;
+    bool keep = flags & MAP_FIXED && !(prot & PROT_WRITE) && len >= 1 << 18 && cache_key(&k, fd, at, len, off, bytes, at);
+    if (keep && cache_map(&k, at, at, 0, prot)) return (long)at;
+    char *m = mmap((void *)at, len, PROT_READ | PROT_WRITE, (flags & MAP_FIXED) | MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (m == MAP_FAILED) return err(-1);
+    size_t done = 0;
+    for (ssize_t n; done < bytes && (n = pread(fd, m + done, bytes - done, (off_t)(off + done))) > 0;) done += (size_t)n;
+    if (keep) {
+        cache_store(&k, fd, at, at, 0);
+        if (cache_map(&k, at, at, 0, prot)) return (long)at;
+    }
+    return mprotect(m, len, prot) < 0 ? err(-1) : (long)m;
+}
+
 // Whole Mac pages. Code is copied and rewritten, so it never shares memory with its file.
 static long map_pages(uint64_t at, uint64_t len, int prot, int flags, int fd, uint64_t off, uint64_t bytes) {
     if (flags & MAP_FIXED) { patch_forget(at, len, true); if (mix_count) mixed_remove(at, at + len); }
     else if (at < place) at = place;
     struct file *f = fd < 0 ? NULL : file_at((uint64_t)fd);
     if (f) return f->kind == FILE_BINDER ? binder_map(thread_self(), f, at, bytes, prot, flags & MAP_FIXED) : -19;
+    if (!(prot & PROT_EXEC) && fd >= 0 && off % PAGE) return map_shifted(at, len, prot, flags, fd, off, bytes);
     if (!(prot & PROT_EXEC)) return err((long)mmap((void *)at, len, prot, flags, fd, (off_t)off));
     if (flags & MAP_SHARED && prot & PROT_WRITE) { note("mmap: shared writable code isn't supported"); return -13; }
     if (flags & MAP_SHARED && fd >= 0) return map_shared_code(at, len, prot, flags, fd, off);
@@ -351,9 +508,11 @@ static long map_pages(uint64_t at, uint64_t len, int prot, int flags, int fd, ui
     uint64_t pool = s ? s->from + s->used : 0;
     struct code k;
     if (s && !cache_key(&k, fd, at, len, off, bytes, pool)) s = NULL;
-    if (s && cache_map(&k, at, pool, s->room - s->used)) {
+    uint64_t tail_end = 0, tail = s ? tail_of(fd, at, off, s, &tail_end) : 0;
+    if (tail_end > at + len) tail = 0;
+    if (s && cache_map(&k, at, pool, s->room - s->used, PROT_READ | PROT_EXEC)) {
         s->used += k.pool;
-        patch_known(at, len, pool, k.pool);
+        patch_known(at, len, pool, k.pool, tail, tail_end);
         return (long)at;
     }
     void *m = mmap((void *)at, len, PROT_READ | PROT_WRITE, (flags & MAP_FIXED) | MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -362,11 +521,11 @@ static long map_pages(uint64_t at, uint64_t len, int prot, int flags, int fd, ui
         size_t done = 0;
         for (ssize_t n; done < bytes && (n = pread(fd, (char *)m + done, bytes - done, (off_t)(off + done))) > 0;) done += (size_t)n;
         quirks_apply(fd, m, off, done);
-        int r = patch_here((uint64_t)m, PAGE_UP(done));
+        int r = patch_here((uint64_t)m, PAGE_UP(done), tail, tail_end);
         if (r < 0) { munmap(m, len); return r; }
         if (s && r != 1) {  // the next one to need it finds it done; and so do we
             cache_store(&k, fd, at, pool, (size_t)r);
-            if (cache_map(&k, at, pool, (size_t)r)) return (long)at;
+            if (cache_map(&k, at, pool, (size_t)r, PROT_READ | PROT_EXEC)) return (long)at;
         }
     }
     if (prot & PROT_WRITE) { long r = mixed_add((uint64_t)m, (uint64_t)m + len); return r < 0 ? r : (long)m; }
@@ -379,20 +538,21 @@ static long map_part(struct part *p, uint64_t from, uint64_t to, int prot, int f
     if (mprotect((void *)p->page, PAGE, PROT_READ | PROT_WRITE) < 0) return err(-1);
     memset((void *)from, 0, to - from);
     if (fd >= 0) pread(fd, (void *)from, to - from, (off_t)off);
-    if (prot & PROT_EXEC) { int r = patch_here(from, to - from); if (r < 0) return r; }
+    if (prot & PROT_EXEC) { int r = patch_here(from, to - from, 0, 0); if (r < 0) return r; }
     part_mark(p, from, to, (uint8_t)prot);
     return part_apply(p);
 }
 
 static long map_fixed(uint64_t from, uint64_t to, int prot, int flags, int fd, uint64_t off) {
-    bool congruent = fd < 0 || (from - off) % PAGE == 0;
+    struct file *f = fd < 0 ? NULL : file_at((uint64_t)fd);
+    bool whole = fd < 0 || (from - off) % PAGE == 0 || (flags & MAP_PRIVATE && !f);  // the last ones as copies
     // Edges nobody else is using can be mapped as whole pages, together with the middle.
     uint64_t start = PAGE_UP(from), end = PAGE_DOWN(to);
     struct part *head = from % PAGE ? part_get(PAGE_DOWN(from)) : NULL, *tail = NULL;
     if (to % PAGE && !(head && PAGE_DOWN(to) == head->page)) tail = part_get(end);
-    if (!congruent) start = end = 0;
-    if (congruent && head && part_alone(head, from, to)) start = head->page;
-    if (congruent && tail && part_alone(tail, from, to)) end = tail->page + PAGE;
+    if (!whole) start = end = 0;
+    if (whole && head && part_alone(head, from, to) && (fd < 0 || off >= from - head->page)) start = head->page;
+    if (whole && tail && part_alone(tail, from, to)) end = tail->page + PAGE;
     if (start < end) {
         long r = map_pages(start, end - start, prot, flags, fd, fd < 0 ? 0 : off + start - from, end - start);
         if (r < 0) return r;
@@ -521,7 +681,7 @@ SYS(mprotect) {
             // Write access to a private file mapping gives us our own copy of the page.
             if (mprotect((void *)from, to - from, PROT_READ | PROT_WRITE) < 0) return err(-1);
             pthread_mutex_lock(&parts_lock);
-            int r = patch_here(a, end - a);
+            int r = patch_here(a, end - a, 0, 0);
             pthread_mutex_unlock(&parts_lock);
             if (r < 0) return r;
         }

@@ -11,6 +11,8 @@ registers survive a storm of signals                 ok
 a null pointer write is SIGSEGV at that address      ok
 a write to read-only memory is SIGSEGV               ok
 a handler can change registers and continue          ok
+a SIGSEGV that somebody sends interrupts a call      ok
+and ends a program that doesn't expect it            ok
 a bad pointer to a system call is EFAULT             ok
 a signal interrupts a read                           ok
 ... unless it asked to restart                       ok
@@ -43,7 +45,10 @@ an ignored signal does nothing once unblocked        ok
 a finished child doesn't cut a sleep short           ok
 memory file                                          ok
 run code written through another view                ok
+a call doesn't write to 4 KB that are protected      ok
+an open file gets another name                       ok
 a child process shares that memory                   ok
+a memory file answers the questions for ashmem       ok
 memory barriers are there                            ok
 16 threads, a mutex and thread-local data            ok
 2000 condition variable handovers                    ok

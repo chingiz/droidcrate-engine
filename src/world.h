@@ -22,6 +22,7 @@ struct proc {
     int ns;                      // init uses two views of /apex and /linkerconfig, one for early services
     bool own_mounts;             // it asked for a private view of the mounts, and what it changes there is ignored
     bool dumpable;
+    _Atomic uint64_t sent;       // signals that another process sent, although they usually are faults (signal.c)
     int tracer;                  // it asked to be traced by this process
     uint32_t args_len;           // its arguments, in the args page: /proc/PID/cmdline
     char name[16];
@@ -53,7 +54,7 @@ struct world {
     uint64_t started;            // when, CLOCK_MONOTONIC_RAW in ns
     uint64_t started_wall;       // seconds since 1970
     char boot_id[40];
-    _Atomic uint64_t quirks[8];     // where the functions of quirks.c are
+    struct { _Atomic uint64_t file, at; } quirks[64];  // where the functions of quirks.c are, in each file that has them
     _Atomic uint32_t programs[64];  // network filters that Android believes to run, by kind
     int width, height, dpi;      // the screen
     char trace_name[64];         // --trace-only: print the system calls of programs with this in their path

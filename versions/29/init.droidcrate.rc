@@ -1,0 +1,30 @@
+# Android 10 on droidcrate-engine: what init.ranchu.rc is for the emulator. The engine says androidboot.hardware=droidcrate,
+# so Android's own init.rc reads this file.
+
+on early-init
+    setprop service.adb.tcp.port ${ro.boot.droidcrate_port}
+    setprop ro.sf.lcd_density ${ro.boot.droidcrate_dpi}
+    # The drivers, see drivers/. The one for OpenGL ES can do 3.0
+    setprop ro.hardware.egl swiftshader
+    setprop ro.hardware.vulkan droidcrate
+    # Checks the screen lock's code, in software
+    setprop ro.hardware.gatekeeper ranchu
+    setprop ro.opengles.version 196608
+    # Back, home and recent apps on the screen
+    setprop qemu.hw.mainkeys 0
+    # Starting takes only a few seconds
+    setprop debug.sf.nobootanimation 1
+    # Else it says for every new process that groups of processes are missing
+    setprop log.tag.libprocessgroup F
+
+on fs
+    # Mounts nothing, but init goes on to /data after it
+    mount_all /vendor/etc/fstab.droidcrate
+
+on post-fs-data
+    # The system server needs it at once, and here it is faster than on a phone
+    start installd
+    mkdir /data/misc/ethernet 0775 system system
+    copy /dev/droidcrate/ipconfig.txt /data/misc/ethernet/ipconfig.txt
+    chown system system /data/misc/ethernet/ipconfig.txt
+

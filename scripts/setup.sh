@@ -15,7 +15,7 @@ if [[ -f Makefile ]]; then make -s; fi
 if [[ -e "$ART_BUILD/libart.so" ]]; then ART="$ART_BUILD"; fi
 sum() { cat "$@" | shasum -a 256; }
 runtime="$(sum "$ART"/lib*.so "$ART"/dex2oat* scripts/{precompile,compile-old,get-dex}.py)"
-all="$(sum <(echo "$runtime") camera/{droidcrate*,*.xml} phone/droidcrate* tools/droidcrate* drivers/{droidcrate-display,*.so} "versions/$API"/*.* scripts/install-parts.sh)"
+all="$(sum <(echo "$runtime") camera/{droidcrate*,*.xml} phone/droidcrate* tools/droidcrate* drivers/{droidcrate-*,*.so} $(find "versions/${LIKE:-$API}" -type f | sort) scripts/install-parts.sh)"
 if [[ "$(cat "$root.ready" 2>/dev/null)" == "$all"$'\n'"$runtime" ]]; then echo "Android $RELEASE: ready"; exit 0; fi
 [[ -e "$root" ]] || ./scripts/get-android.sh "$@"
 ./scripts/install-parts.sh "$ART"

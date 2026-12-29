@@ -3,6 +3,7 @@
 // The first process that maps a library's code rewrites it (patch.c) and stores the result with its helper
 // code. The others map that file. Branches between the two are relative, so the helper code must be at the
 // same distance in every process: memory that is reserved for a library has room for it in front (sys_mem.c).
+// Libraries inside of an APK start at any 4 KB, where macOS can't map them. Their large constant parts are kept here, too.
 // The files are in ~/Library/Caches/droidcrate-engine. Each names its source and is only used for exactly that.
 #include <dirent.h>
 #include <errno.h>
@@ -46,7 +47,7 @@ bool cache_key(struct code *k, int fd, uint64_t at, uint64_t len, uint64_t off, 
 }
 
 // Map the stored code there. False: there is none.
-bool cache_map(struct code *k, uint64_t at, uint64_t pool, size_t room) {
+bool cache_map(struct code *k, uint64_t at, uint64_t pool, size_t room, int prot) {
     char path[1100];
     struct code found;
     name(k, path);
@@ -55,7 +56,7 @@ bool cache_map(struct code *k, uint64_t at, uint64_t pool, size_t room) {
     bool ok = pread(fd, &found, sizeof found, 0) == sizeof found && !memcmp(&found, k, offsetof(struct code, pool)) && found.pool <= room;
     if (ok) {
         k->pool = found.pool;
-        ok = mmap((void *)at, k->len, PROT_READ, MAP_FIXED | MAP_PRIVATE, fd, PAGE) != MAP_FAILED && !mprotect((void *)at, k->len, PROT_READ | PROT_EXEC);
+        ok = mmap((void *)at, k->len, PROT_READ, MAP_FIXED | MAP_PRIVATE, fd, PAGE) != MAP_FAILED && !mprotect((void *)at, k->len, prot);
         if (ok && k->pool) ok = mmap((void *)pool, k->pool, PROT_READ, MAP_FIXED | MAP_PRIVATE, fd, (off_t)(PAGE + k->len)) != MAP_FAILED
             && !mprotect((void *)pool, k->pool, PROT_READ | PROT_EXEC);
         if (!ok) die("can't map stored code: %s", strerror(errno));

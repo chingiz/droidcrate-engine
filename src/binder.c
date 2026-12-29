@@ -106,6 +106,28 @@ static int32_t simple(struct thread *t, struct request *q, const mach_port_t *po
     return a->result;
 }
 
+// A socket is about to go to another process, or has arrived there: see broker.c. No answer, because the order is enough.
+static bool tell(uint32_t op, uint64_t which, mach_port_t port) {
+    _Alignas(16) char room[512];
+    struct msg *m = (struct msg *)room;
+    char *p = msg_make(m, &port, port != 0, MACH_MSG_TYPE_COPY_SEND, NULL, 0);
+    struct request q = {.op = op, .addr = which};
+    memcpy(p, &q, sizeof q);
+    m->h.msgh_bits |= MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+    m->h.msgh_remote_port = broker;
+    m->h.msgh_local_port = m->h.msgh_voucher_port = 0;
+    m->h.msgh_id = (int)op;
+    m->h.msgh_size = (mach_msg_size_t)(p + sizeof q - room);
+    return !mach_msg(&m->h, MACH_SEND_MSG, m->h.msgh_size, 0, 0, 0, 0);
+}
+void socket_leaves(int fd, uint64_t which) {
+    mach_port_t port = 0;
+    if (fileport_makeport(fd, &port)) return;
+    for (int i = 0; i < 10 && find_broker() && !tell(B_HOLD, which, port); i++) { mach_port_deallocate(mach_task_self(), broker); broker = 0; }
+    mach_port_deallocate(mach_task_self(), port);
+}
+void socket_arrives(uint64_t which) { if (find_broker()) tell(B_GOT, which, 0); }
+
 // From a signal handler: the thread it interrupted may be waiting in the broker.
 void binder_interrupt(struct thread *t) {
     _Alignas(16) char room[512];

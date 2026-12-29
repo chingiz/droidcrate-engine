@@ -11,14 +11,26 @@ WARN  := -Wall -Wextra -Wno-unused-parameter -Werror
 FLAGS := -std=c23 -O2 -fPIC -fvisibility=hidden $(WARN)
 LINK  := -Wl,-z,max-page-size=16384 -Wl,--build-id=none -s
 
-all: gralloc.droidcrate.so hwcomposer.droidcrate.so audio.primary.droidcrate.so droidcrate-display
-# The first is also Android 12's mapper.droidcrate.so
+all: gralloc.droidcrate.so mapper2.droidcrate.so hwcomposer.droidcrate.so hwcomposer2.droidcrate.so audio.primary.droidcrate.so droidcrate-audio droidcrate-display
+# The first is also the mapper.droidcrate.so of Android 14 and newer
 gralloc.droidcrate.so: gralloc.c mapper.c buffer.c buffer.h hal.h
 	$(CC) $(FLAGS) -shared $(LINK) -o $@ gralloc.c mapper.c buffer.c
+# For Android 8 to 13. Android's libutils.so, which it needs, is the same for it in all versions.
+mapper2.droidcrate.so: mapper2.cpp buffer.c buffer.h hal.h
+	mkdir -p $(OUT)
+	$(CC) $(FLAGS) -c -o $(OUT)/buffer2.o buffer.c
+	$(CXX) --target=aarch64-linux-android26 -std=c++20 -O2 -fPIC -fvisibility=hidden -fno-rtti -fno-exceptions $(WARN) -Wno-c99-extensions \
+		-shared -static-libstdc++ -ffunction-sections -Wl,--gc-sections,--exclude-libs,ALL $(LINK) -o $@ mapper2.cpp $(OUT)/buffer2.o ../rootfs-35/system/lib64/libutils.so
 hwcomposer.droidcrate.so: hwcomposer.c screen.c screen.h buffer.h hal.h
 	$(CC) $(FLAGS) -shared $(LINK) -o $@ hwcomposer.c screen.c
+# The same for Android 12, where it is installed as hwcomposer.droidcrate.so, too
+hwcomposer2.droidcrate.so: hwcomposer2.c screen.c buffer.c screen.h buffer.h hal.h
+	$(CC) $(FLAGS) -shared $(LINK) -o $@ hwcomposer2.c screen.c buffer.c
 audio.primary.droidcrate.so: audio.c hal.h
 	$(CC) $(FLAGS) -shared $(LINK) -o $@ audio.c
+droidcrate-audio: audio-service.cpp
+	$(CXX) --target=aarch64-linux-android30 -std=c++20 -O2 -fPIE -fno-rtti -fno-exceptions $(WARN) \
+		-static-libstdc++ -ffunction-sections -Wl,--gc-sections $(LINK) -o $@ $< ../rootfs-30/system/lib64/libhidlbase.so
 
 IN  := ../camera/aidl-src
 OUT := ../build/display

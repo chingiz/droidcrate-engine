@@ -2,7 +2,7 @@
 # Development only: run programs and shell commands in the engine, without starting Android, and compare what they say
 # with what Android 15 said on real Linux (tests/expected, recorded on kernel 6.8; names and checksums of files are those
 # of Google's image).
-#   scripts/test.sh [PART...]       PART: commands guest binder sockets own x18 (default: all)
+#   scripts/test.sh [PART...]       PART: commands guest binder sockets own tail x18 (default: all)
 # ENGINE=build/droidcrate-engine-old tests the one for Android 7 to 9.
 # All but "commands" need the Android NDK, to compile the programs in tests/.
 set -uo pipefail
@@ -37,6 +37,10 @@ sockets() { cc sockets sockets.c && engine 25 $T/test-sockets > "$out/sockets.tx
 own() {   # programs and libraries that make their own system calls
   cc own own.c && cc own.so own.c -DLIB -shared && engine 30 $T/test-own - $T/test-own.so > "$out/own.txt"; check own
 }
+tail_() {   # the end of a library's code in one page with its data
+  cc tail tail.c tests/tail.S -Wl,-z,max-page-size=4096 && cc tail.so tail.c tests/tail.S -DLIB -shared -fPIC -Wl,-z,max-page-size=4096 \
+    && engine 30 $T/test-tail $T/test-tail.so > "$out/tail.txt" 2>&1; check tail
+}
 x18() {   # only the engine for Android 7 to 9 keeps it
   [[ "$ENGINE" == *-old ]] || { echo "SKIP  x18"; return; }
   cc x18 x18.c && engine 40 $T/test-x18 > "$out/x18.txt"; check x18
@@ -44,8 +48,8 @@ x18() {   # only the engine for Android 7 to 9 keeps it
 
 make -s || exit 1
 mkdir -p "$out" "rootfs-35$T"
-[[ $# -gt 0 ]] || set -- commands guest binder sockets own x18
-one() { "$1" > "$out/$1.log" 2>&1 || touch "$out/$1.failed"; rm -f "rootfs-35$T/test-$1"*; }
+[[ $# -gt 0 ]] || set -- commands guest binder sockets own tail x18
+one() { "${1/#tail/tail_}" > "$out/$1.log" 2>&1 || touch "$out/$1.failed"; rm -f "rootfs-35$T/test-$1"*; }
 rm -f "$out"/*.failed
 for part in "$@"; do one "$part" & done
 wait

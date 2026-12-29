@@ -7,6 +7,9 @@
 # button stays small, and the rest is black, above the picture. With this the bar takes the rest.
 # droidcrate-ethernet.apk, for older versions of Android itself: Google's images don't expect a phone with a cable, and
 # that is what ours looks like. A list in an overlay replaces all of it, so this is Android's own plus one.
+# droidcrate-cable.apk, the same for Android 12 and 12L, whose emulator has a cable, but only for itself: apps may use ours.
+# droidcrate-lan.apk, both of it, for Android 10 and 11.
+# droidcrate-bar.apk, for the status bar of Android 10 to 12L, which has the distance to round corners by itself.
 # droidcrate-clock.apk, for the status bar of older versions, which know nothing of round corners: it moves the clock.
 # Needs aapt2 and apksigner from the Android SDK's build tools, Java, and rootfs-35/.
 set -euo pipefail
@@ -38,10 +41,10 @@ corners() { echo "<dimen name=\"rounded_corner_radius\">$1dp</dimen><dimen name=
 values phone "" "$(corners 40 26)<integer name=\"config_longPressOnPowerBehavior\">1</integer>"    # 26: also the green sign that the camera is on isn't cut
 values phone -sw500dp "$(corners 0 0)"      # TV, which is 540 dp high
 values phone -sw600dp "$(corners 16 10)"    # tablets and foldables
-package phone android
+package phone android 29
 
 values camera-app "" "<dimen name=\"bottom_bar_height_max\">${BAR:-400}dp</dimen>"
-package camera-app com.android.camera2
+package camera-app com.android.camera2 31
 
 items() { local i; for i in "$@"; do echo "<item>$i</item>"; done; }
 values ethernet "" "<string-array name=\"networkAttributes\">$(items ethernet,9,9,9,-1,true wifi,1,1,1,-1,true mobile,0,0,0,-1,true mobile_mms,2,0,2,60000,true \
@@ -49,8 +52,24 @@ values ethernet "" "<string-array name=\"networkAttributes\">$(items ethernet,9,
   wifi_p2p,13,1,0,-1,true mobile_ia,14,0,2,-1,true mobile_emergency,15,0,2,-1,true)</string-array><string-array name=\"radioAttributes\">$(items 9,1 1,1 0,1)</string-array>"
 package ethernet android 24
 
+# not metered, internet, unrestricted, trusted, no VPN, not roaming, not congested, not suspended, not from an operator
+values cable "" "<string-array name=\"config_ethernet_interfaces\">$(items 'eth0;11,12,13,14,15,18,20,21,28;;')</string-array>"
+package cable android 31
+
+cable="$(cat "$out/cable/values/values.xml")" cable="${cable#<resources>}"
+values lan "" "${cable%</resources>}<string-array name=\"networkAttributes\">$(items ethernet,9,9,9,-1,true wifi,1,1,1,-1,true mobile,0,0,0,-1,true mobile_mms,2,0,2,60000,true \
+  mobile_supl,3,0,2,60000,true mobile_dun,4,0,2,60000,true mobile_hipri,5,0,3,60000,true mobile_fota,10,0,2,60000,true mobile_ims,11,0,2,60000,true mobile_cbs,12,0,2,60000,true \
+  wifi_p2p,13,1,0,-1,true mobile_ia,14,0,2,-1,true mobile_emergency,15,0,2,-1,true)</string-array><string-array name=\"radioAttributes\">$(items 9,1 1,1 0,1)</string-array>"
+package lan android 29
+
 clock() { echo "<dimen name=\"status_bar_clock_end_padding\">$1dp</dimen>"; }    # the bar has 8 dp by itself
 values clock "" "$(clock 14)"
 values clock -sw500dp "$(clock 0)"
 values clock -sw600dp "$(clock 2)"
 package clock com.android.systemui 24
+
+padding() { echo "<dimen name=\"rounded_corner_content_padding\">$1dp</dimen>"; }    # as above
+values bar "" "$(padding 26)"
+values bar -sw500dp "$(padding 0)"
+values bar -sw600dp "$(padding 10)"
+package bar com.android.systemui 29

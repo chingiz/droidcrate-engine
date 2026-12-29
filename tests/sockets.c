@@ -162,6 +162,42 @@ static void names(void) {
     int st;
     waitpid(pid, &st, 0);
     OK("the other side sees us", st == 0);
+    if (!(pid = fork())) { poll(&(struct pollfd){l, POLLIN}, 1, 0); _exit(0); }  // somebody else has it, too, uses it and ends
+    waitpid(pid, &st, 0);
+    if (!(pid = fork())) {
+        int s = socket(AF_UNIX, SOCK_STREAM, 0);
+        n = un(&u, "@dce/test one");
+        if (connect(s, (void *)&u, n)) _exit(2);
+        n = sizeof c;
+        getsockopt(s, SOL_SOCKET, SO_PEERCRED, &c, &n);
+        _exit(c.uid == 0 && c.pid == getppid() ? 0 : 3);
+    }
+    waitpid(pid, &st, 0);
+    OK("  also before we take the call", st == 0);
+    int cut = 0;  // a socket on its way that nobody else has any more, while others are closed
+    for (int i = 0; i < 200; i++) {
+        int way[2], ends[2], other[2], here;
+        socketpair(AF_UNIX, SOCK_STREAM, 0, way); socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
+        char control[CMSG_SPACE(4)] = {0}, byte = 1;
+        struct iovec io = {&byte, 1};
+        struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control};
+        struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+        *h = (struct cmsghdr){.cmsg_len = CMSG_LEN(4), .cmsg_level = SOL_SOCKET, .cmsg_type = SCM_RIGHTS};
+        memcpy(CMSG_DATA(h), &ends[1], 4);
+        sendmsg(way[0], &m, 0);
+        close(ends[1]);
+        socketpair(AF_UNIX, SOCK_STREAM, 0, other); close(other[0]); close(other[1]);
+        usleep(100);
+        m.msg_controllen = sizeof control;
+        recvmsg(way[1], &m, 0);
+        memcpy(&here, CMSG_DATA(CMSG_FIRSTHDR(&m)), 4);
+        cut += recv(here, &byte, 1, MSG_DONTWAIT) != -1 || errno != EAGAIN;
+        close(ends[0]);
+        struct pollfd end = {here, POLLIN};
+        cut += poll(&end, 1, 1000) != 1 || recv(here, &byte, 1, MSG_DONTWAIT) != 0;  // and its end comes at once
+        close(here); close(way[0]); close(way[1]);
+    }
+    OK("a socket stays connected on its way", !cut);
     OK("the end", read(s, b, 9) == 0);
     close(s); close(l);
     OK("abstract: free again", bind(l2, (void *)&u, un(&u, "@dce/test one")) == 0);
@@ -423,6 +459,14 @@ static void boot_finds(void) {
     OK("no other size", ftruncate(m, 8192) == -1 && errno == EPERM && ftruncate(m, 0) == -1 && errno == EPERM);
     close(m);
 
+    m = syscall(__NR_memfd_create, "open", 1u);
+    OK("no seals without asking for them", fcntl(m, 1034) == 1 && fcntl(m, 1033, 2) == -1 && errno == EPERM);
+    close(m);
+#define NO(...) (syscall(__VA_ARGS__) == -1 && errno == EINVAL)
+    uint64_t none = 0;
+    OK("flags that don't exist", NO(__NR_memfd_create, "", ~0) && NO(__NR_eventfd2, 0, ~0) && NO(__NR_epoll_create1, ~0) && NO(__NR_timerfd_create, 1, ~0)
+        && NO(__NR_signalfd4, -1, &none, 8, ~0) && NO(__NR_inotify_init1, ~0) && NO(__NR_pipe2, &none, ~0) && NO(__NR_dup3, 0, 99, ~0) && NO(__NR_getrandom, &none, 8, ~0));
+
     int refused = 0;  // parent and child both put the child into a group of its own, as init does
     for (int i = 0; i < 400; i++) {
         int pid = fork();
@@ -447,8 +491,33 @@ static void boot_finds(void) {
     OK("change user with a capability", st == 0);
 }
 
+// Every question to the kernel gets its answer, also while others ask
+static void *ask(void *p) {
+    int fd = socket(AF_NETLINK, SOCK_RAW, 0), right = 0;
+    struct sockaddr_nl a = {.nl_family = AF_NETLINK};
+    bind(fd, (struct sockaddr *)&a, sizeof a);
+    for (int i = 0; i < 1500; i++) {
+        struct { struct nlmsghdr h; struct ifinfomsg m; } q = {{sizeof q, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, (unsigned)i, 0}, {0}};
+        send(fd, &q, sizeof q, 0);
+        struct pollfd w = {fd, POLLIN, 0};
+        char b[4096];
+        if (poll(&w, 1, 200) < 1) break;
+        right += recv(fd, b, sizeof b, 0) > 0;
+    }
+    close(fd);
+    *(int *)p = right;
+    return NULL;
+}
+static void answers(void) {
+    pthread_t t[4];
+    int right[4], all = 0;
+    for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, ask, &right[i]);
+    for (int i = 0; i < 4; i++) { pthread_join(t[i], NULL); all += right[i]; }
+    OK("four threads at once get all answers", all == 6000);
+}
+
 int main(void) {
-    pairs(); names(); internet(); netlink(); signals(); more_files(); boot_finds();
+    pairs(); names(); internet(); netlink(); signals(); more_files(); boot_finds(); answers();
     printf("%d failed\n", bad);
     return bad != 0;
 }

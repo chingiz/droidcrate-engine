@@ -74,7 +74,7 @@ static inline uint32_t obj_size(uint32_t type) {
 // A message is: Mach header, descriptors (open files as ports, then maybe one block of memory), then
 // one of the structures below, then bytes. Every request that expects an answer names a reply port.
 
-enum { B_OPEN = 1, B_MAP, B_RW, B_CANCEL, B_CONTROL, B_POLL, B_CLOSE, B_ANSWER, B_POKE };
+enum { B_OPEN = 1, B_MAP, B_RW, B_CANCEL, B_CONTROL, B_POLL, B_CLOSE, B_HOLD, B_GOT, B_ANSWER, B_POKE };
 
 struct request {
     uint32_t op, proc;
@@ -83,7 +83,7 @@ struct request {
     uint32_t cmd;               // B_CONTROL: the ioctl; B_OPEN: which device
     uint32_t write_size, read_size, no_wait;
     uint32_t bytes;             // following this structure, or in the block of memory
-    uint64_t addr, size;        // B_MAP
+    uint64_t addr, size;        // B_MAP; B_HOLD, B_GOT: which socket
     uint8_t arg[24];            // B_CONTROL
 };
 // B_RW's bytes: the commands (rounded up to 8), then for each transaction among them this and its contents

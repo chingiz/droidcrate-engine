@@ -9,7 +9,7 @@ nested blocks. Blocks for other processors and other systems are skipped.
 import re
 import sys
 
-SKIP = {"arm", "x86", "x86_64", "riscv64", "host", "windows", "darwin", "not_windows", "linux",
+SKIP = {"arm", "mips", "mips64", "x86", "x86_64", "riscv64", "host", "windows", "darwin", "not_windows", "linux",
         "linux_glibc", "linux_bionic", "linux_x86", "linux_x86_64", "static", "shared"}
 
 
@@ -20,6 +20,11 @@ def tokens(text):
 
 def parse(t, i):
     """One value starting at t[i]; returns (value, next position)."""
+    if t[i] == "select":  # depends on settings of Google's own build, none of which we use
+        i, depth = t.index("{", i) + 1, 1
+        while depth:
+            depth, i = depth + {"{": 1, "}": -1}.get(t[i], 0), i + 1
+        return parse(t, i + 1) if t[i] == "+" else ([], i)
     if t[i] == "{":
         block, i = {}, i + 1
         while t[i] != "}":

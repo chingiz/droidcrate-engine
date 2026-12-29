@@ -12,7 +12,7 @@
 #include "world.h"
 
 #define MAGIC 0x64636266
-struct head { uint32_t magic, map, type, key, value, max, flags, id, slots, used; char name[16]; _Atomic uint32_t lock; };  // map: 1, program: 0
+struct head { uint32_t magic, map, type, key, value, max, flags, id, slots, used; char name[16]; _Atomic uint32_t lock; uint32_t each; };  // map: 1, program: 0
 #define FIRST 128  // where the entries start
 
 enum { HASH = 1, ARRAY, PROG_ARRAY, PERF_ARRAY, PERCPU_HASH, PERCPU_ARRAY, LRU_PERCPU_HASH = 10, LPM_TRIE, ARRAY_OF_MAPS, HASH_OF_MAPS, RINGBUF = 27 };
@@ -115,6 +115,7 @@ static long element(int cmd, struct elem *e) {
 static long map_new(const uint32_t *a) {  // type, key size, value size, max entries, flags, inner map, numa node, name[16]
     struct head h = {MAGIC, 1, a[0], a[1], a[2], a[3], a[4], 1 + atomic_fetch_add(&world->next_file, 1), 0, 0, "", 0};
     memcpy(h.name, a + 7, 15);
+    h.each = h.value;  // for one processor, if there is a value for every one
     if (h.type == 14 || h.type == 25) h.flags |= 0x80;  // the kernel adds "read-only for programs" to these
     if (!h.max && h.type != 24) return -22;
     if (h.type == RINGBUF) return new_object(&h, 2 * 16384 + 2 * (size_t)h.max, 0);  // read as empty, forever
@@ -133,7 +134,7 @@ SYS(bpf) {
     case 0: return map_new(w);
     case 1: case 2: case 3: case 4: case 21: return element((int)a, (struct elem *)b);
     case 5: {  // load a program
-        h = (struct head){MAGIC, 0, w[0], 0, 0, 0, 0, 1 + atomic_fetch_add(&world->next_file, 1), 0, 0, "", 0};
+        h = (struct head){MAGIC, 0, w[0], 0, 0, w[1], 0, 1 + atomic_fetch_add(&world->next_file, 1), 0, 0, "", 0};
         return new_object(&h, sizeof h, 0);
     }
     case 6: {  // give it a name in /sys/fs/bpf
@@ -162,8 +163,8 @@ SYS(bpf) {
         if (pread((int)p->fd, &h, sizeof h, 0) != sizeof h || h.magic != MAGIC) return -22;
         info[0] = h.type;
         info[1] = h.id;
-        if (h.map) { info[2] = h.key; info[3] = h.value; info[4] = h.max; info[5] = h.flags; memcpy(info + 6, h.name, 16); }
-        else memcpy(info + 2, &h.id, 4);
+        if (h.map) { info[2] = h.key; info[3] = h.each; info[4] = h.max; info[5] = h.flags; memcpy(info + 6, h.name, 16); }
+        else { memcpy(info + 2, &h.id, 4); info[4] = info[5] = h.max * 8; }  // its size, translated for the processor and not
         memcpy((void *)p->info, info, p->len < sizeof info ? p->len : sizeof info);
         if (p->len > sizeof info) p->len = sizeof info;
         return 0;

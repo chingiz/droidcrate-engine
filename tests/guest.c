@@ -72,6 +72,7 @@ static volatile uint64_t fault_at;
 static sigjmp_buf jump;
 static void hit(int s) { hits++; last = s; }
 static void on_info(int s, siginfo_t *i, void *u) { hits++; last = i->si_pid == getpid() && ((ucontext_t *)u)->uc_mcontext.pc ? s : -1; }
+static void on_sent(int s, siginfo_t *i, void *u) { last = s; }
 static void on_fault(int s, siginfo_t *i, void *u) { last = s; fault_at = (uint64_t)i->si_addr; siglongjmp(jump, 1); }
 static void on_skip(int s, siginfo_t *i, void *u) { hits++; ((ucontext_t *)u)->uc_mcontext.pc += 4; ((ucontext_t *)u)->uc_mcontext.regs[0] = 1234; }
 static void alarm_us(int us) { struct itimerval v = {{0, 0}, {0, us}}; setitimer(ITIMER_REAL, &v, NULL); }
@@ -126,7 +127,20 @@ static void signals(void) {
     register uint64_t x0 __asm__("x0") = 0;
     __asm__ volatile("ldr x0, [x0]" : "+r"(x0));
     ok("a handler can change registers and continue", x0 == 1234);
+    int in[2], status = 0;
+    pipe(in);
+    f.sa_sigaction = on_sent; f.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &f, NULL);
+    last = 0;
+    pid_t child = fork();
+    if (!child) { usleep(100000); kill(getppid(), SIGSEGV); _exit(0); }
+    ok("a SIGSEGV that somebody sends interrupts a call", read(in[0], &status, 1) == -1 && errno == EINTR && last == SIGSEGV);
+    waitpid(child, NULL, 0);
     signal(SIGSEGV, SIG_DFL);
+    child = fork();
+    if (!child) { read(in[0], &status, 1); _exit(0); }
+    usleep(100000); kill(child, SIGSEGV); waitpid(child, &status, 0);
+    ok("and ends a program that doesn't expect it", WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
     errno = 0;
     ok("a bad pointer to a system call is EFAULT", syscall(SYS_uname, 8) == -1 && errno == EFAULT);
     int p[2];
@@ -302,7 +316,20 @@ static void runtime(const char *dir) {
     ok("run code written through another view", good);
     if (!(pid = fork())) { w[0] = 0x52800000 | 77 << 5; _exit(0); }
     waitpid(pid, &st, 0);
+    struct rlimit *here = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    mprotect((char *)here + 4096, 4096, PROT_READ);
+    ok("a call doesn't write to 4 KB that are protected", !getrlimit(RLIMIT_NPROC, here) && getrlimit(RLIMIT_NPROC, (struct rlimit *)((char *)here + 4096)) == -1
+       && errno == EFAULT && !getrlimit(RLIMIT_NPROC, (struct rlimit *)((char *)here + 8192)));
+    int report = open("/data/local/tmp/report.tmp", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    char name[40], back[8] = "";
+    snprintf(name, sizeof name, "/proc/self/fd/%d", report);
+    unlink("/data/local/tmp/report");
+    ok("an open file gets another name", write(report, "text", 4) == 4 && !linkat(AT_FDCWD, name, AT_FDCWD, "/data/local/tmp/report", AT_SYMLINK_FOLLOW)
+       && !unlink("/data/local/tmp/report.tmp") && read(open("/data/local/tmp/report", O_RDONLY), back, 8) == 4 && !strcmp(back, "text") && !unlink("/data/local/tmp/report"));
     ok("a child process shares that memory", x[0] == (0x52800000 | 77 << 5));
+    fd = (int)syscall(__NR_memfd_create, "old", 2);
+    ok("a memory file answers the questions for ashmem", !ftruncate(fd, 5000) && ioctl(fd, 0x7704, 0) == 5000 && ioctl(fd, 0x7706, 0) == 7 && ioctl(fd, 0x40087703, 9) < 0
+       && !ioctl(fd, 0x40087705, 1) && ioctl(fd, 0x7706, 0) == 5 && mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && ioctl(1, 0x7704, 0) < 0);
 
     int commands = (int)syscall(__NR_membarrier, 0, 0);
     atomic_int stop = 0;

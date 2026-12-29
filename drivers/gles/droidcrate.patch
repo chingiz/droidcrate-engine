@@ -38,23 +38,29 @@ index e5b8787..823e422 100644
  }
  
 diff --git a/src/OpenGL/common/Image.hpp b/src/OpenGL/common/Image.hpp
-index d0cec58..9bfb768 100644
+index d0cec58..da32643 100644
 --- a/src/OpenGL/common/Image.hpp
 +++ b/src/OpenGL/common/Image.hpp
-@@ -18,6 +18,8 @@
+@@ -18,6 +18,10 @@
  #include "libEGL/Texture.hpp"
  #include "Renderer/Surface.hpp"
  
++#include <memory>
 +#include <mutex>
++#include <string.h>
 +
  #include <GLES3/gl3.h>
  #include <GLES2/gl2ext.h>
  
-@@ -254,9 +256,9 @@ inline GLenum GLPixelFormatFromAndroid(int halFormat)
- #ifdef GRALLOC_MODULE_API_VERSION_0_2
- 	case HAL_PIXEL_FORMAT_YCbCr_420_888: return SW_YV12_BT601;
- #endif
+@@ -251,12 +255,10 @@ inline GLenum GLPixelFormatFromAndroid(int halFormat)
+ 	case HAL_PIXEL_FORMAT_BGRA_8888: return GL_BGRA8_EXT;
+ 	case HAL_PIXEL_FORMAT_RGB_565:   return GL_RGB565;
+ 	case HAL_PIXEL_FORMAT_YV12:      return SW_YV12_BT601;
+-#ifdef GRALLOC_MODULE_API_VERSION_0_2
+-	case HAL_PIXEL_FORMAT_YCbCr_420_888: return SW_YV12_BT601;
+-#endif
 -#if ANDROID_PLATFORM_SDK_VERSION >= 26
++	case 0x23 /* YCbCr_420_888 */:   return SW_YV12_BT601;   // see separate()
  	case HAL_PIXEL_FORMAT_RGBA_FP16: return GL_RGBA16F;
 -#endif
 +	case 0x2b /* RGBA_1010102, since Android 8 */: return GL_RGB10_A2;
@@ -62,7 +68,7 @@ index d0cec58..9bfb768 100644
  	case HAL_PIXEL_FORMAT_RGB_888:   // Unsupported.
  	default:
  		ERR("Unsupported EGL image format %d", halFormat); ASSERT(false);
-@@ -276,16 +278,28 @@ public:
+@@ -276,16 +278,55 @@ public:
  		nativeBuffer->common.incRef(&nativeBuffer->common);
  
  		GrallocModule::getInstance()->import(nativeBuffer->handle, &nativeBufferImportedHandle);
@@ -70,6 +76,12 @@ index d0cec58..9bfb768 100644
 +		// droidcrate: everything happens in the native buffer itself, without a copy of the whole picture.
 +		void *pixels = nullptr;
 +		GrallocModule::getInstance()->lock(nativeBufferImportedHandle, GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN, 0, 0, nativeBuffer->width, nativeBuffer->height, &pixels);
++		if(pixels && nativeBuffer->format == 0x23)
++		{
++			interleaved = static_cast<const uint8_t *>(pixels);
++			planes.reset(new uint8_t[chroma() + 2 * chromaSize()]);
++			pixels = planes.get();
++		}
 +		if(pixels) adopt(pixels);
  	}
  
@@ -83,6 +95,27 @@ index d0cec58..9bfb768 100644
 +	int uses = 0;
 +	bool written = false;
 +
++	// Pictures of videos and cameras have Cr and Cb next to each other. Drawing them takes a place for each, as
++	// Sampler::setTextureLevel() lays them out, so there is a copy of them, made anew for each use.
++	const uint8_t *interleaved = nullptr;
++	std::unique_ptr<uint8_t[]> planes;
++
++	unsigned int chroma() const { return nativeBuffer->stride * nativeBuffer->height; }
++	unsigned int chromaStride() const { return (nativeBuffer->stride / 2 + 15) & ~15; }
++	unsigned int chromaSize() const { return chromaStride() * nativeBuffer->height / 2; }
++
++	void separate()
++	{
++		const int across = nativeBuffer->stride / 2, down = nativeBuffer->height / 2;
++		memcpy(planes.get(), interleaved, chroma());
++		for(int y = 0; y < down; y++)
++		{
++			const uint8_t *from = interleaved + chroma() + y * nativeBuffer->stride;
++			uint8_t *cr = planes.get() + chroma() + y * chromaStride(), *cb = cr + chromaSize();
++			for(int x = 0; x < across; x++) { cr[x] = from[2 * x]; cb[x] = from[2 * x + 1]; }
++		}
++	}
++
  	~AndroidNativeImage() override
  	{
  		sync();   // Wait for any threads that use this image to finish.
@@ -91,7 +124,7 @@ index d0cec58..9bfb768 100644
  		GrallocModule::getInstance()->release(nativeBufferImportedHandle);
  
  		nativeBuffer->common.decRef(&nativeBuffer->common);
-@@ -293,69 +307,36 @@ private:
+@@ -293,69 +334,41 @@ private:
  
  	void *lockInternal(int x, int y, int z, sw::Lock lock, sw::Accessor client) override
  	{
@@ -101,7 +134,7 @@ index d0cec58..9bfb768 100644
 -		void *data = sw::Surface::lockInternal(x, y, z, lock, client);
 -
 -		if(nativeBuffer)
-+		if(converts())
++		if(interleaved)
  		{
 -			if(x != 0 || y != 0 || z != 0)
 -			{
@@ -113,12 +146,17 @@ index d0cec58..9bfb768 100644
 -			// Lock the ANativeWindowBuffer and use its address.
 -			data = lockNativeBuffer(GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN);
 +			std::lock_guard<std::mutex> guard(mutex);
-+			if(uses == 0) pull();
-+			if(lock != sw::LOCK_UNLOCKED) uses++;
-+			if(lock != sw::LOCK_UNLOCKED && lock != sw::LOCK_READONLY) written = true;
++			separate();
  		}
 -
 -		return data;
++		else if(converts())
++		{
++			std::lock_guard<std::mutex> guard(mutex);
++			if(uses == 0) pull();
++			if(lock != sw::LOCK_UNLOCKED) uses++;
++			if(lock != sw::LOCK_UNLOCKED && lock != sw::LOCK_READONLY) written = true;
++		}
 +		return sw::Surface::lockInternal(x, y, z, lock, client);
  	}
  

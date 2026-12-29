@@ -146,12 +146,12 @@ public class Check extends Activity {
             say("recording profiles", known != null && known.videoFrameHeight == 1080, "" + known);
         }
         MediaRecorder r = new MediaRecorder();
-        if (cameras) r.setAudioSource(MediaRecorder.AudioSource.MIC);
+        if (Build.VERSION.SDK_INT >= 29) r.setAudioSource(MediaRecorder.AudioSource.MIC);
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
         // Android 7's own H.264 encoder crashes (it mixes up registers), and its other one makes no sound
-        r.setOutputFormat(cameras ? MediaRecorder.OutputFormat.MPEG_4 : MediaRecorder.OutputFormat.WEBM);
-        r.setVideoEncoder(cameras ? MediaRecorder.VideoEncoder.H264 : MediaRecorder.VideoEncoder.VP8);
-        if (cameras) r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+        r.setOutputFormat(Build.VERSION.SDK_INT >= 29 ? MediaRecorder.OutputFormat.MPEG_4 : MediaRecorder.OutputFormat.WEBM);
+        r.setVideoEncoder(Build.VERSION.SDK_INT >= 29 ? MediaRecorder.VideoEncoder.H264 : MediaRecorder.VideoEncoder.VP8);
+        if (Build.VERSION.SDK_INT >= 29) r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
         r.setVideoSize(1280, 720); r.setVideoFrameRate(30); r.setVideoEncodingBitRate(4_000_000);
         r.setOutputFile(f.getPath()); r.prepare();
         CameraDevice d = cameras ? open("0") : null;
@@ -176,7 +176,7 @@ public class Check extends Activity {
         MediaMetadataRetriever m = new MediaMetadataRetriever(); m.setDataSource(f.getPath());
         long ms = Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
         boolean heard = "yes".equals(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
-        say("a video" + (cameras ? " with sound" : "") + ", as long as it took", ms > 1500 && ms < 4000 && heard == cameras, ms + " ms");
+        say("a video" + (Build.VERSION.SDK_INT >= 29 ? " with sound" : "") + ", as long as it took", ms > 1500 && ms < 4000 && heard == Build.VERSION.SDK_INT >= 29, ms + " ms");
         Bitmap still = m.getFrameAtTime(1_000_000);
         int light = 0;  // the word, on dark grey
         if (still != null) for (int x = 0; x < still.getWidth(); x += 4) for (int y = 0; y < still.getHeight(); y += 4) if (Color.green(still.getPixel(x, y)) > 200) light++;
@@ -190,7 +190,8 @@ public class Check extends Activity {
         Colors c = new Colors(handler);
         try {
             int left = Color.rgb(220, 110, 30), right = Color.rgb(40, 90, 200);
-            if (Build.VERSION.SDK_INT >= 29) for (int kind : new int[] {ImageFormat.YUV_420_888, ImageFormat.YV12}) {
+            // Android 10 has this ImageWriter, too, but forgets the format
+            if (Build.VERSION.SDK_INT >= 30) for (int kind : new int[] {ImageFormat.YUV_420_888, ImageFormat.YV12}) {
                 int[] p = c.halves(kind, left, right);
                 int a = p == null ? 0 : p[60 * Colors.W + 40], b = p == null ? 0 : p[180 * Colors.W + 280];
                 say("OpenGL draws " + (kind == ImageFormat.YV12 ? "YV12" : "YUV 420") + " in its colors", Colors.near(a, left) && Colors.near(b, right), Integer.toHexString(a) + " " + Integer.toHexString(b));
@@ -210,8 +211,10 @@ public class Check extends Activity {
             }
             MediaPlayer m = new MediaPlayer(); m.setDataSource(new File(getExternalFilesDir(null), "video.mp4").getPath());
             m.setSurface(to); m.prepare(); m.start();
-            Thread.sleep(700); for (int i = 0; i < 5; i++) p = c.draw();
-            say("OpenGL shows a video", word(p, live), about(p));
+            // Every picture is taken, as apps do: Android 10's decoder gives up if nobody takes one for 0.2 s
+            int seen = 0;
+            for (long end = System.nanoTime() + 1_200_000_000L; System.nanoTime() < end && (p = c.draw()) != null; ) seen++;
+            say("OpenGL shows a video", word(p, live) && seen > 15, seen + " pictures, " + about(p));
             m.release(); to.release();
         } finally { c.close(); }
     }

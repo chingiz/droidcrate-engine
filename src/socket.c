@@ -198,6 +198,7 @@ static long unix_find(const struct linux_un *u, size_t len, char folder[1024], c
     strlcpy(folder, p.host, 1024);
     return 0;
 }
+static uint64_t socket_id(int fd);
 static int sendmsg_to(int fd, const struct sockaddr *a, socklen_t n);  // with_folder's way to send
 static _Thread_local struct msghdr *pending_msg;
 static _Thread_local int pending_flags;
@@ -336,7 +337,8 @@ SYS(bind) {
     if (world->api < 31 && type == SOCK_STREAM && m.ss_family == AF_INET && v4->sin_port == htons(5037)) v4->sin_port = 0;
     return err(bind((int)a, (struct sockaddr *)&m, n));
 }
-SYS(listen) { UNUSED; return err(listen((int)a, b < 16 ? 16 : (int)b)); }
+static void listener_note(int fd);
+SYS(listen) { UNUSED; listener_note((int)a); return err(listen((int)a, b < 16 ? 16 : (int)b)); }
 
 SYS(connect) {
     UNUSED;
@@ -439,7 +441,8 @@ static long send_msg(struct thread *t, int fd, const struct linux_msg *l, int fl
     m.msg_iov = kind ? v : v + 1;
     m.msg_iovlen = (int)l->iovlen + (kind != 0);
     if (kind && len > PACKET_MAX) return -90;
-    uint32_t fds = 0;
+    uint32_t fds = 0, sent_n = 0;
+    uint64_t sent[253];  // sockets among them
     for (uint64_t at = 0; l->control && at + sizeof(struct linux_cmsg) <= l->controllen;) {
         const struct linux_cmsg *c = (const void *)((const char *)l->control + at);
         if (c->len < sizeof *c) break;
@@ -450,6 +453,8 @@ static long send_msg(struct thread *t, int fd, const struct linux_msg *l, int fl
                 struct file *f = file_at((uint64_t)from[i]);
                 int give = from[i];
                 if (f && (f->kind == FILE_CONTROL || f->kind == FILE_LOOP) && temps < 16) give = temp[temps++] = open("/dev/null", O_RDWR | O_CLOEXEC);  // these mean nothing elsewhere
+                uint64_t id = socket_id(give);
+                if (id) { socket_leaves(give, id); sent[sent_n++] = id; }
                 ((int *)CMSG_DATA(&control.h))[fds++] = give;
             }
         } else if (c->level == 1 && c->type == 2 && !me->uid[1]) {
@@ -490,6 +495,7 @@ static long send_msg(struct thread *t, int fd, const struct linux_msg *l, int fl
         usleep(tries < 20 ? 100 : 1000);
     }
     while (temps) close(temp[--temps]);
+    if (r < 0) while (sent_n) socket_arrives(sent[--sent_n]);
     if (un && r == -2 && !((struct linux_un *)l->name)->path[0]) r = -111;
     if (kind && r >= 0) r -= (long)sizeof head;
     if (kind == DATAGRAM && r == -104) r = -111;
@@ -497,6 +503,33 @@ static long send_msg(struct thread *t, int fd, const struct linux_msg *l, int fl
     return broken(t, r, flags);
 }
 
+// Who is behind a socket that this process has connected: on Linux the one that called listen(), even if others have the
+// socket too. macOS only knows who touched it last, for example a copy of adbd that has ended since. So listen() leaves a note.
+static void listener_file(const struct sockaddr_un *u, char out[1300]) { snprintf(out, 1300, "%s/listen %.104s", run_sockets(), u->sun_path); }
+static void listener_note(int fd) {
+    struct sockaddr_un u = {0};
+    socklen_t n = sizeof u;
+    char path[1300];
+    if (getsockname(fd, (struct sockaddr *)&u, &n) < 0 || u.sun_family != AF_UNIX || !*u.sun_path) return;
+    listener_file(&u, path);
+    int note = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+    if (note < 0) return;
+    struct cred c = {pid_in(getpid()), me->uid[1], me->gid[1]};
+    pwrite(note, &c, sizeof c, 0);
+    close(note);
+}
+static bool listener_of(int fd, struct cred *c) {
+    struct sockaddr_un u = {0};
+    socklen_t n = sizeof u;
+    char path[1300];
+    if (getpeername(fd, (struct sockaddr *)&u, &n) < 0 || u.sun_family != AF_UNIX || !*u.sun_path) return false;
+    listener_file(&u, path);
+    int note = open(path, O_RDONLY | O_CLOEXEC);
+    if (note < 0) return false;
+    bool ok = read(note, c, sizeof *c) == sizeof *c;
+    close(note);
+    return ok;
+}
 static void peer_of(int fd, struct cred *c) {
     pid_t pid = 0;
     socklen_t n = sizeof pid;
@@ -504,6 +537,20 @@ static void peer_of(int fd, struct cred *c) {
     if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &n) < 0 || !pid) return;
     struct proc *p = proc_find(pid);
     if (p) *c = (struct cred){pid_in(pid), p->uid[1], p->gid[1]};
+    else listener_of(fd, c);
+}
+
+// The same number in every process that has the socket; 0: it isn't one
+static uint64_t socket_id(int fd) {
+    struct stat s;
+    if (fstat(fd, &s) < 0 || !S_ISSOCK(s.st_mode)) return 0;
+    if (s.st_ino) return s.st_ino;
+    struct sockaddr_storage ends[2] = {0};  // of the internet
+    getsockname(fd, (struct sockaddr *)&ends[0], &(socklen_t){sizeof ends[0]});
+    getpeername(fd, (struct sockaddr *)&ends[1], &(socklen_t){sizeof ends[1]});
+    uint64_t h = 14695981039346656037ull;
+    for (const uint8_t *c = (const uint8_t *)ends; c < (const uint8_t *)(ends + 2); c++) h = (h ^ *c) * 1099511628211ull;
+    return h | 1ull << 63;
 }
 
 static long recv_msg(struct thread *t, int fd, struct linux_msg *l, int flags) {
@@ -553,6 +600,7 @@ static long recv_msg(struct thread *t, int fd, struct linux_msg *l, int flags) {
         uint32_t n = (uint32_t)(h->cmsg_len - CMSG_LEN(0)) / 4, fits = c_room >= used + sizeof(struct linux_cmsg) + 4 ? (uint32_t)((c_room - used - sizeof(struct linux_cmsg)) / 4) : 0;
         int *fds = (int *)CMSG_DATA(h);
         if (flags & 2) { for (uint32_t i = 0; i < n; i++) close(fds[i]); continue; }
+        for (uint32_t i = 0; i < n; i++) { uint64_t id = socket_id(fds[i]); if (id) socket_arrives(id); }
         for (uint32_t i = 0; i < n; i++) {
             if (i >= fits) { close(fds[i]); out_flags |= 8; continue; }
             fcntl(fds[i], F_SETFD, flags & 0x40000000 ? FD_CLOEXEC : 0);
@@ -702,14 +750,14 @@ SYS(getsockopt) {
     }
     if (level == 1 && name == 17) {
         struct cred w;
-        peer_of(fd, &w);
+        if (!listener_of(fd, &w)) peer_of(fd, &w);
         memcpy((void *)d, &w, *len < sizeof w ? *len : sizeof w);
         *len = sizeof w;
         return 0;
     }
     if (level == 1 && name == 31) {  // SO_PEERSEC
         struct cred w;
-        peer_of(fd, &w);
+        if (!listener_of(fd, &w)) peer_of(fd, &w);
         struct proc *p = proc_find(pid_out((int)w.pid));
         const char *is = p ? p->label : "u:r:kernel:s0";
         uint32_t n = (uint32_t)strlen(is) + 1, room = (uint32_t)*len;

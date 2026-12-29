@@ -1,5 +1,6 @@
 #!/bin/bash
-# Development only: make droidcrate-tools.jar from the Java files here. Needs the Android SDK and Android Studio's Java.
+# Development only: make droidcrate-tools.jar from the Java files here, and droidcrate-nowait.so. Needs the Android SDK
+# and NDK, and Android Studio's Java.
 set -euo pipefail
 cd "$(dirname "$0")"
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}" out="$PWD/../build/tools"
@@ -11,3 +12,6 @@ mkdir -p "$out"
 touch -t 200801010000 "$out/classes.dex"
 (cd "$out" && zip -q -X new.jar classes.dex && mv new.jar "$OLDPWD/droidcrate-tools.jar")
 ls -l droidcrate-tools.jar
+bin="${ANDROID_NDK_HOME:-/opt/homebrew/share/android-ndk}/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+"$bin/aarch64-linux-android31-clang" -Os -shared -s -nostartfiles -Wl,-z,max-page-size=16384 -Wl,-soname,droidcrate-nowait.so -o droidcrate-nowait.so nowait.c -lbinder_ndk
+ls -l droidcrate-nowait.so

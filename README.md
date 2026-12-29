@@ -1,6 +1,6 @@
 # droidcrate-engine
 
-Runs Android 15, or Android 7.0, on an Apple Silicon Mac as ordinary macOS processes. No VM, no emulator, no
+Runs Android 10 to 16, or Android 7.0, on an Apple Silicon Mac as ordinary macOS processes. No VM, no emulator, no
 Hypervisor.framework, no dependencies: C and assembly, built with Apple's command line tools.
 
 It starts Android from a system image in 2 to 4 seconds, with Android's own `init`, `zygote` and `system_server`. `adb`
@@ -34,9 +34,9 @@ Google's image is under the [license of the Android SDK](https://developer.andro
 accept it, unless you did so in Android Studio. To update, run `git pull` and `./scripts/setup.sh` again; Android isn't
 downloaded twice.
 
-For Android 7.0 there is `./scripts/setup.sh --api 24` (306 MB, 1 GB on disk), which makes `rootfs-24/` next to `rootfs-35/`.
-Start it with `boot --root rootfs-24`. An instance belongs to the version it was started with: Android can't go back to an
-older one, and the two are too far apart to go forward. What each version can do is [below](#android-versions).
+For another version there is `./scripts/setup.sh --api N`, for example 33 for Android 13, which makes `rootfs-33/` next to
+`rootfs-35/`. Start it with `boot --root rootfs-33`. An instance belongs to the version it was started with. Which versions there
+are, and what each can do, is [below](#android-versions).
 
 The image is the one that Google makes for its emulator. The setup leaves out what needs the emulator's hardware, and puts in our
 own drivers and runtime. Up to version 0.3 it was redroid's build of Android 15, whose data Google's can't use:
@@ -91,16 +91,27 @@ Single Android programs run too, without starting Android:
 
 ## Android versions
 
-| | Android 15 (API 35) | Android 7.0 (API 24) |
-| --- | --- | --- |
-| Apps, window, adb, internet, files, location, sound, screenshots, going offline | yes | yes |
-| Cameras | yes | not yet |
-| Google Play services (microG) | yes | not yet |
-| Recording H.264 video | yes | no: Android 7's own encoder crashes. VP8 works |
-| droidcrate's 15 checks | 14, and 15 with microG | 13, all but the camera and Google Play services |
+| Android | 7.0 | 10 | 11 | 12, 12L | 13, 14 | 15 | 16 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `--api` for the setup | 24 | 29 | 30 | 31, 32 | 33, 34 | 35, or nothing | 36 |
+| Download, on disk | 306 MB, 1 GB | 498 MB, 1.2 GB | 548 MB, 1.5 GB | 640 MB, 1.6 GB | 690 MB, 1.7 to 2 GB | 769 MB, 2 GB | 811 MB, 2.2 GB |
+| Memory when idle | 1.3 GB | 1.0 GB | 1.1 GB | 1.2 GB | 1.5 GB | 1.7 GB | 1.7 GB |
+| Apps, window, adb, internet, files, location, sound, going offline | yes | yes | yes | yes | yes | yes | yes |
+| Cameras | not yet | not yet | not yet | not yet | yes | yes | yes |
+| Google Play services (microG) | not yet | not yet | not yet | not yet | not yet | yes | not yet |
+| Recording H.264 video | no | yes | yes | yes | yes | yes | yes |
+| Screenshots of `FLAG_SECURE` screens | no | no | no | no | no | yes | yes |
+| droidcrate's 15 checks | 13 | 13 | 13 | 13 | 14 | 14, and 15 with microG | 14 |
+
+Android 12 to 14 run with the newer runtime of Android 15. On phones Google updates that part by itself since Android 12, and
+the one of Android 15 is made for all of them. So their setup downloads Android 15 as well, if it isn't there.
 
 Android 7.0 is as Google left it in 2017: its WebView is version 52, and it doesn't know the certificate authority of Let's
-Encrypt, so apps can't open sites that use it.
+Encrypt, so apps can't open sites that use it. Its own H.264 encoder crashes; VP8 works.
+
+Android 10 and 11 are as they were in 2019 and 2021, with WebView 74 and 83. In Android 10, `am start -W` never returns for an
+activity that ends at once, and an app that is installed in the first second or two after the start waits forever for a service
+that isn't there yet. Both are bugs of its own; `droidcrate` waits for that service.
 
 An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code, whatever the version of Android.
 
@@ -137,7 +148,8 @@ An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code
   `mapper.c`) and for drawing. The last one is Google's SwiftShader, a Vulkan that draws with the CPU; its shaders avoid
   register x18, which macOS clears at every context switch. Android's own ANGLE makes OpenGL ES 3.1 of it. Android 7 has
   other interfaces for all of that: `hwcomposer.c` for the screen, `audio.c` for sound, and an older SwiftShader that is an
-  OpenGL ES 3.0 by itself.
+  OpenGL ES 3.0 by itself, which 10 and 11 use as well. In between, Android 10 to 13 get their graphics memory from
+  `mapper2.cpp`, and 10 to 12 their screen from `hwcomposer2.c`.
 - `src/window.c`: the display driver hands every finished picture to the window as shared memory. Nothing is encoded, and
   while no window is open Android doesn't put pictures together. `src/frame.c` draws the phone around the picture.
   `src/input.c` is a touchscreen and a set of keys, as Linux input devices, that the window writes to.
@@ -149,8 +161,8 @@ An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code
 - Android 7 uses register x18 for itself. macOS keeps it for programs that were built for macOS 12, so the engine is built
   a second time as such a one, `droidcrate-engine-old`, and starts that by itself when it is needed. macOS decides this when a
   program starts, not when it forks, so there `fork` is a new process that takes over its parent's memory (`src/fork.c`).
-- `tools/` are two small commands for Android 7: one sets the location, which newer versions can do by themselves, and one hands
-  the Mac's proxy to Android, whose Ethernet ignored it then.
+- `tools/` are two small commands for old versions: one sets the location, which Android 12 can do by itself, and for 7 one hands
+  the Mac's proxy to Android, whose Ethernet ignored it then. `nowait.c` spares Android 14 five seconds of waiting at every start.
 - `src/selinux.c` answers for SELinux, without which Android's own programs refuse to start. It allows everything.
 - `google/` makes microG a part of Android, in a copy of its files. Apps check that Google signed Play services, so Android
   has to show them Google's signature for microG. The rule for that is as narrow as LineageOS's: only for its two packages, and
@@ -233,8 +245,9 @@ The linked list shows what the moved heap costs: one more instruction per step.
 
 - Google Play services are microG's, if you switch them on: there is no Play Store, no buying in apps and no Play Integrity, and
   what microG hasn't rebuilt is missing.
-- Android 7 has no camera and no Google Play services yet, see [Android versions](#android-versions). It has no OpenGL ES 1
-  and no WebGL.
+- The camera and Google Play services aren't there on every version yet, see [Android versions](#android-versions). Android 7 has
+  no OpenGL ES 1 and no WebGL.
+- Android runs with 4 KB pages, as on most phones. So it can't show whether an app works on a phone with 16 KB pages.
 - In the window, only the letters of an American keyboard can be typed. Pinching and pasting haven't been tried yet.
 - No debuggers (`ptrace`), so Android writes no crash reports of native code; see `run/engine.log`. A program may ask to
   be traced by its parent, as anti-tamper code does, but nobody can trace it. System call filters of apps have no effect.
@@ -244,7 +257,8 @@ The linked list shows what the moved heap costs: one more instruction per step.
 - Every app can see and change all files on shared storage, and see that other apps' folders exist. File systems that apps
   provide themselves (`StorageManager.openProxyFileDescriptor`) aren't supported.
 - `inotify` never reports anything. Signals above 31 to other processes are ignored. Threads can't have file tables of their own.
-- There is no Bluetooth. The cameras have no focus, zoom, flash or exposure to change.
+- There is no Bluetooth. Android's Settings doesn't expect that: its page "Accessibility" crashes since Android 13, "Connected
+  devices" on 12 to 14 and 16, and "Developer options" on 14 and 15. The cameras have no focus, zoom, flash or exposure to change.
 - Android's code is visibly changed in memory, so a program that hashes its own code notices.
   BoringSSL's startup check does and is switched off; anti-tamper code in apps may too.
 - A missing system call is reported by name.
@@ -263,8 +277,8 @@ The linked list shows what the moved heap costs: one more instruction per step.
 ```sh
 ./scripts/test.sh                        # compares with what real Linux said (tests/expected); needs the Android NDK
 ./scripts/test.sh commands               # only shell commands; doesn't need it
-./scripts/test-android.sh                # starts a new Android: a service, shared storage, colors, cameras, video; needs the SDK and NDK
-API=24 ./scripts/test-android.sh         # the same with Android 7: shared storage, colors, sound, internet, video
+./scripts/test-android.sh                # starts a new Android: a service, shared storage, colors, cameras, video, Settings; needs the SDK and NDK
+API=33 ./scripts/test-android.sh 5670    # the same with Android 13 on another port, and so for each version
 ENGINE=build/droidcrate-engine-old ./scripts/test.sh   # the build for Android 7, and that it keeps register x18
 ./scripts/test-google.sh                 # starts a new Android with microG: Google's libraries for maps, location and more
 ./scripts/probes.sh ~/my-android 5650    # droidcrate's 15 checks on a started Android; needs its test project
@@ -285,7 +299,7 @@ droidcrate-engine is free for personal use under its own [license](LICENSE). For
 [issue](https://github.com/chingiz/droidcrate-engine/issues).
 
 `art/`, `openjdk-source/` and `camera/` have licenses of their own, and so do parts of `drivers/`, see
-[THIRD-PARTY.md](THIRD-PARTY.md). `rootfs-35/` and `rootfs-24/`, which the setup makes, hold Google's and others' files under
+[THIRD-PARTY.md](THIRD-PARTY.md). `rootfs-35/` and the like, which the setup makes, hold Google's and others' files under
 their licenses and are never committed.
 
 ## Release

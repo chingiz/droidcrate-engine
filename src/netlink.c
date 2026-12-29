@@ -51,7 +51,7 @@ static long post(const char *name, uint32_t group, const void *data, uint32_t le
     struct msghdr m = {.msg_name = &u, .msg_namelen = sizeof u, .msg_iov = v, .msg_iovlen = 2};
     int dir = open(folder(), O_RDONLY | O_CLOEXEC);
     pthread_fchdir_np(dir);
-    ssize_t r = sendmsg(out, &m, MSG_DONTWAIT);
+    ssize_t r = sendmsg(out, &m, 0x20000);  // MSG_NBIO. With MSG_DONTWAIT macOS also gives up if another thread is sending
     int e = errno;
     pthread_fchdir_np(-1);
     close(dir);
