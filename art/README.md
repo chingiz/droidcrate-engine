@@ -28,6 +28,9 @@ make -C art patch prebuilt  # after changing art-src/: update droidcrate.patch a
 - ART works with 16 KB pages, the Mac's, although the rest of this Android has 4 KB pages. Its files can then be
   mapped instead of read, and processes share them.
 - `dex2oat`, which compiles ahead of time, writes boot images with their objects at the moved heap's addresses.
+- `DexFile::FindProtoId` no longer takes the address of the first entry of an empty list. C++ doesn't allow that, and today's
+  compiler concludes that no method is without parameters, so the program ended when the code of a class was replaced while it
+  ran. Android Studio does that in the apps that it installs. (10, 11 and 15; Android 16's source has it right.)
 
 ## Android 12 to 14
 

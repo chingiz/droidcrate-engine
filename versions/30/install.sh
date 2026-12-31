@@ -5,8 +5,8 @@ put "$version/fstab.droidcrate" vendor/etc/fstab.droidcrate
 put "$drivers/hwcomposer2.droidcrate.so" vendor/lib64/hw/hwcomposer.droidcrate.so
 put "$drivers/libGLES_swiftshader.so" vendor/lib64/egl/libGLES_swiftshader.so
 for f in gralloc vulkan; do put "$drivers/$f.droidcrate.so" "vendor/lib64/hw/$f.droidcrate.so"; done
-# Sound: a service and a card of our own (drivers/audio-service.cpp says why)
-put "$drivers/droidcrate-audio" vendor/bin/hw/droidcrate-audio 755
+# Sound: a service and a card of our own (drivers/hal-service.cpp says why)
+put "$drivers/droidcrate-hal" vendor/bin/hw/droidcrate-hal 755
 put "$drivers/audio.primary.droidcrate.so" vendor/lib64/hw/audio.primary.droidcrate.so
 # One library with both halves of the graphics memory. Android finds it by these names.
 put "$drivers/mapper2.droidcrate.so" vendor/lib64/hw/android.hardware.graphics.mapper@2.0-impl-droidcrate.so
@@ -24,6 +24,8 @@ done
 grep -q app_data_isolation vendor/build.prop || printf '%s\n' persist.zygote.app_data_isolation=false >> vendor/build.prop
 # Where the compiled core libraries are (scripts/precompile.py)
 grep -q dalvik.vm.boot-image vendor/build.prop || echo "dalvik.vm.boot-image=/system/framework/boot.art:/system/framework/boot-conscrypt.art" >> vendor/build.prop
+# These hold all start-up libraries, so apps have to be compiled for all of them, too. Google leaves the updatable ones out
+sed -i '' "s|^\( *export DEX2OATBOOTCLASSPATH\) .*|\1 $(sed -n 's/^ *export BOOTCLASSPATH //p' init.environ.rc)|" init.environ.rc
 # Notes about which files an app reads, to have them ready the next time: that takes a Linux kernel's tracing
 sed -i '' 's/^ro.iorapd.enable=true/ro.iorapd.enable=false/' system/etc/prop.default
 # Before Android 12 there is no command that says where the phone is

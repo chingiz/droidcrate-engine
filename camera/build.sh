@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Development only: build the camera for arm64 Android 15.
-# Needs the NDK, the SDK and the Android 15 camera interfaces in camera/aidl-src, or where DROIDCRATE_AIDL_SRC says.
+# Development only: build the cameras' drivers.
+#   camera/build.sh old     camera.droidcrate.so, for Android 7 to 12L. Needs only the NDK
+#   camera/build.sh         that one, and droidcrate-camera for Android 13 and newer
+# The second also needs the SDK and Android 15's camera interfaces in camera/aidl-src, or where DROIDCRATE_AIDL_SRC says.
 # They are these folders of https://android.googlesource.com/platform/hardware/interfaces (tag android-15.0.0_r36):
 # camera/provider/aidl, camera/device/aidl, camera/common/aidl, camera/metadata/aidl, common/aidl, common/fmq/aidl, graphics/common/aidl
-# The result is stripped and committed, so nobody else needs the NDK.
+# The results are stripped and committed, so nobody else needs the NDK.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -15,10 +17,18 @@ BINDER_INC="$SDK/platforms/android-37.0/optional/libbinder_ndk_cpp"
 OUT="${DROIDCRATE_HAL_OUT:-$ROOT/../build/camera}"
 
 [[ -x "$NDK/ndk-build" ]] || { echo "NDK not found at $NDK" >&2; exit 1; }
+PREBUILT="$NDK/toolchains/llvm/prebuilt/darwin-x86_64"
+mkdir -p "$OUT"
+"$PREBUILT/bin/aarch64-linux-android24-clang" -std=c11 -O2 -fPIC -fvisibility=hidden -Wall -Wextra -c -o "$OUT/buffer3.o" "$ROOT/../drivers/buffer.c"
+"$PREBUILT/bin/aarch64-linux-android24-clang++" -std=c++20 -O2 -fPIC -fvisibility=hidden -fno-rtti -fno-exceptions -Wall -Wextra -Wno-c99-extensions -Wno-c99-designator \
+  -shared -static-libstdc++ -ffunction-sections -fdata-sections -Wl,--gc-sections,--exclude-libs,ALL -Wl,-z,max-page-size=16384 -Wl,--build-id=none -s \
+  -o "$ROOT/camera.droidcrate.so" "$ROOT/hal3.cpp" "$OUT/buffer3.o" -llog
+echo "built $ROOT/camera.droidcrate.so (Android 7 to 12L)"
+[[ "${1:-}" != old ]] || exit 0
+
 [[ -d "$AIDL_SRC/camera/device/aidl" ]] || { echo "camera AIDL not found at $AIDL_SRC" >&2; exit 1; }
 [[ -x "$AIDL" ]] || { echo "aidl not found at $AIDL" >&2; exit 1; }
 
-PREBUILT="$NDK/toolchains/llvm/prebuilt/darwin-x86_64"
 CXX="$PREBUILT/bin/aarch64-linux-android35-clang++"
 GEN="$OUT/gen"
 rm -rf "$GEN"

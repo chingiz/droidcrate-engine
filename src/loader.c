@@ -13,8 +13,9 @@
 struct image { uint64_t base, entry, phdrs; int phnum; char interp[256]; };
 SYS(mmap);
 SYS(mprotect);
-#define UP4(x) (((x) + 4095) & ~4095ull)
-#define DOWN4(x) ((x) & ~4095ull)
+// To Android's pages (world->page), which can be smaller than the Mac's
+#define UP4(x) (((x) + world->page - 1) & ~(uint64_t)(world->page - 1))
+#define DOWN4(x) ((x) & ~(uint64_t)(world->page - 1))
 
 static uint64_t prot_of(const struct phdr *p) { return (p->flags & 4 ? 1 : 0) | (p->flags & 2 ? 2 : 0) | (p->flags & 1 ? 4 : 0); }
 
@@ -58,7 +59,7 @@ static int load(const char *host, struct image *im) {
     for (int i = 0; i < h.phnum; i++) {
         if (ph[i].type == PT_INTERP && ph[i].filesz < sizeof im->interp) pread(fd, im->interp, ph[i].filesz, (off_t)ph[i].offset);
         if (ph[i].type != PT_LOAD) continue;
-        if ((ph[i].vaddr - ph[i].offset) % 4096) goto out;
+        if ((ph[i].vaddr - ph[i].offset) % world->page) goto out;
         if (PAGE_DOWN(ph[i].vaddr) < lo) lo = PAGE_DOWN(ph[i].vaddr);
         if (PAGE_UP(ph[i].vaddr + ph[i].memsz) > hi) hi = PAGE_UP(ph[i].vaddr + ph[i].memsz);
     }
@@ -138,7 +139,7 @@ int program_load(const char *path, char **argv, char **envp, struct regs *r) {
     uint64_t platform = PUSH("aarch64");
     top = (char *)((uint64_t)top & ~15ull) - 16;
     arc4random_buf(top, 16);
-    uint64_t aux[][2] = {{3, prog.phdrs}, {4, sizeof(struct phdr)}, {5, (uint64_t)prog.phnum}, {6, 4096}, {7, ld.base}, {8, 0}, {9, prog.entry},
+    uint64_t aux[][2] = {{3, prog.phdrs}, {4, sizeof(struct phdr)}, {5, (uint64_t)prog.phnum}, {6, world->page}, {7, ld.base}, {8, 0}, {9, prog.entry},
         {11, 0}, {12, 0}, {13, 0}, {14, 0}, {15, platform}, {16, HWCAP}, {17, 100}, {23, 0}, {25, (uint64_t)top}, {26, HWCAP2}, {31, execfn}, {51, 4720}, {0, 0}};
     uint64_t *sp = (uint64_t *)top - (sizeof aux / 8 + (size_t)(argc + envc) + 3);
     sp = (uint64_t *)((uint64_t)sp & ~15ull);
@@ -147,6 +148,9 @@ int program_load(const char *path, char **argv, char **envp, struct regs *r) {
     memcpy(p, av, (size_t)argc * 8); p += argc; *p++ = 0;
     memcpy(p, ev, (size_t)envc * 8); p += envc; *p++ = 0;
     memcpy(p, aux, sizeof aux);
+    _Static_assert(sizeof aux <= sizeof me->aux, "auxv");
+    memset(me->aux, 0, sizeof me->aux);
+    memcpy(me->aux, aux, sizeof aux);
     free(av);
     opt.stack = (uint64_t)stack + PAGE;
     opt.stack_end = (uint64_t)stack + size + PAGE;

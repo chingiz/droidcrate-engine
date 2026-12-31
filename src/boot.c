@@ -423,6 +423,17 @@ done:
     cache_clean();
 }
 
+uint32_t pages_given(const char *kilobytes) {
+    if (!strcmp(kilobytes, "4")) return 4096;
+    if (!strcmp(kilobytes, "16")) return 16384;
+    die("--pages is 4 or 16, in KB");
+}
+// Google's Android 15 and up are built for pages of 16 KB as well, which newer phones have. microG's own libraries aren't.
+static uint32_t pages_of(const char *root, int api) {
+    char path[1100];
+    snprintf(path, sizeof path, "%s/product/priv-app/GmsCore", root);
+    return api >= 35 && access(path, F_OK) ? 16384 : 4096;
+}
 int boot(const char *root, int argc, char **argv) {
     const char *dir = NULL, *only = "", *extra[32], *certificates = NULL;
     int port = 5650, width = 1080, height = 2400, dpi = 420, fps = 30, more = 0;
@@ -431,6 +442,7 @@ int boot(const char *root, int argc, char **argv) {
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) { if (sscanf(argv[++i], "%dx%d@%d", &width, &height, &dpi) < 2) die("--size is WIDTHxHEIGHT@DPI"); }
         else if (!strcmp(argv[i], "--fps") && i + 1 < argc) fps = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--pages") && i + 1 < argc) opt.page = pages_given(argv[++i]);
         else if (!strcmp(argv[i], "--set") && i + 1 < argc && more < 30) extra[more++] = argv[++i];
         else if (!strcmp(argv[i], "--certificates") && i + 1 < argc) certificates = argv[++i];
         else if (!strcmp(argv[i], "--trace")) opt.trace = 1;
@@ -443,8 +455,10 @@ int boot(const char *root, int argc, char **argv) {
     if (!realpath(root, opt.root) || strlen(opt.root) > 700) die("no Android files at %s", root);
     mkdir(dir, 0700);
     instance_use(dir);
-    for (int i = 0; claim() < 0; i++) {  // after a restart, the last processes of the old Android may take a moment to go
-        if (!getenv("DROIDCRATE_AGAIN") || i > 1000) die("%s is already running", instance);
+    // After a restart, the last processes of the old Android may take a moment to go. And also after an ordinary stop, macOS
+    // frees the lock some milliseconds later than the last process that had it.
+    for (int i = 0; claim() < 0; i++) {
+        if (i > (getenv("DROIDCRATE_AGAIN") ? 1000 : 50)) die("%s is already running", instance);
         usleep(10000);
     }
     unsetenv("DROIDCRATE_AGAIN");
@@ -452,6 +466,8 @@ int boot(const char *root, int argc, char **argv) {
     own_engine(argv - 2);
     int api = api_of(opt.root);
     bool old = api && api < 29;
+    if (opt.page > 4096 && api < 35) die("pages of 16 KB are there since Android 15");
+    if (!opt.page) opt.page = pages_of(opt.root, api);
     signal(SIGINT, on_stop);
     signal(SIGTERM, on_stop);
     signal(SIGHUP, on_stop);

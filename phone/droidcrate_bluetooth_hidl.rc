@@ -1,0 +1,11 @@
+# Google's driver for a Linux Bluetooth socket. The chip behind it is played by the engine, see src/bluetooth.c. Android's
+# Bluetooth starts it when it is switched on.
+service vendor.bluetooth-1-1 /vendor/bin/hw/android.hardware.bluetooth@1.1-service.btlinux
+    interface android.hardware.bluetooth@1.0::IBluetoothHci default
+    interface android.hardware.bluetooth@1.1::IBluetoothHci default
+    class hal
+    oneshot
+    disabled
+    user bluetooth
+    group bluetooth
+    capabilities BLOCK_SUSPEND NET_ADMIN SYS_NICE

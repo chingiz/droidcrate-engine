@@ -23,7 +23,8 @@ struct proc {
     bool own_mounts;             // it asked for a private view of the mounts, and what it changes there is ignored
     bool dumpable;
     _Atomic uint64_t sent;       // signals that another process sent, although they usually are faults (signal.c)
-    int tracer;                  // it asked to be traced by this process
+    int tracer;                  // this process traces it
+    uint64_t aux[40];            // what its first stack said about it: /proc/PID/auxv
     uint32_t args_len;           // its arguments, in the args page: /proc/PID/cmdline
     char name[16];
     char exe[512], cwd[1024], cgroup[256];
@@ -31,6 +32,30 @@ struct proc {
 };
 
 struct task { _Atomic int tid; int pid; char name[16]; };
+
+// A thread that another process traces, see trace.c
+#define MAX_TRACED 512
+struct traced {
+    _Atomic int tid;             // Android's number; 0: free
+    int pid, tracer;             // macOS's numbers
+    uint32_t options;
+    bool seized;
+    _Atomic bool adopted;        // the thread knows about it
+    _Atomic bool news;           // the tracer hasn't heard of the state yet
+    _Atomic uint32_t state, want;  // want: it should stop
+    _Atomic uint64_t sent;       // signals for it, and what came with the last one
+    struct linux_siginfo sender;
+    uint32_t status;             // as wait4 says it
+    uint64_t message, mask, tp;
+    int how, signal;             // how it goes on, and with which signal
+    struct linux_siginfo info;
+    struct regs r;               // while it stands still
+    _Atomic uint32_t turn;       // a question of the tracer: what, where, how much, and the answer
+    int op;
+    uint64_t at, len;
+    long result;
+    uint8_t data[4096];
+};
 
 #define MAX_RULES 512
 struct mount {
@@ -48,6 +73,7 @@ struct world {
     char cache[512];             // where rewritten code is kept, see cache.c
     uint32_t version;
     int api;                     // which Android this is: 24 is Android 7.0, 35 is Android 15
+    uint32_t page;               // the size of the memory pages that programs see: 4096, or 16384 as on newer phones
     _Atomic int init;            // the process Android knows as number 1
     _Atomic int ending;          // Android wants a restart (1) or to stop (2)
     bool booted;                 // started by `boot`: there are mounts, and Android's files are read-only
@@ -72,6 +98,9 @@ struct world {
     struct mount mounts[MAX_MOUNTS];
     _Atomic int pids[MAX_PROCS]; // 0: free
     struct task tasks[MAX_THREADS];
+    _Atomic uint32_t trace_lock, trace_bell;  // the bell: some traced thread has news
+    _Atomic int traced_n;
+    struct traced traced[MAX_TRACED];
 };
 extern struct world *world;
 extern struct proc *me;

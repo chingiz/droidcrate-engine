@@ -17,7 +17,7 @@ ln -sfh android.hardware.graphics.mapper@2.0-impl-droidcrate.so vendor/lib64/hw/
 put "$version/vintf/droidcrate_memory.xml" vendor/etc/vintf/manifest/droidcrate_memory.xml
 for f in features usb; do put "$phone/droidcrate_$f.xml" "vendor/etc/permissions/droidcrate_$f.xml"; done
 
-if (( API == 33 )); then    # Android 12 wants an older kind of camera driver, which we do not have yet
+if (( API == 33 )); then    # Android 12 has an older kind of camera driver, see scripts/install-parts.sh
   put "$camera/droidcrate-camera" vendor/bin/hw/droidcrate-camera 755
   put "$version/droidcrate-camera.rc" vendor/etc/init/droidcrate_camera.rc
   put "$camera/droidcrate_camera.xml" vendor/etc/vintf/manifest/droidcrate_camera.xml
@@ -33,6 +33,8 @@ put "$phone/droidcrate-camera-app.apk" product/overlay/DroidcrateCameraApp/droid
 # Where the compiled core libraries are (scripts/precompile.py). Android 14 and newer look there by themselves.
 first=framework-adservices; if (( API < 33 )); then first=framework-appsearch; fi
 grep -q dalvik.vm.boot-image vendor/build.prop || echo "dalvik.vm.boot-image=/system/framework/boot.art:/system/framework/boot-$first.art" >> vendor/build.prop
+# Compile apps with the compiler that is there: the emulator has it for 32 bits as well, and prefers that
+grep -q dex2oat64.enabled vendor/build.prop || echo "dalvik.vm.dex2oat64.enabled=true" >> vendor/build.prop
 
 # Without a sound card, Android 12's sound service crashes as soon as something records. This gives it a microphone of its own.
 if (( API == 31 )); then

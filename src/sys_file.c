@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/clonefile.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -85,6 +86,12 @@ static struct dir *dir_get(int fd) {
     *d = (struct dir){.fd = fd, .d = h, .next = dirs};
     return dirs = d;
 }
+// A child gets the locks as they are, also those that another thread of its parent has, and that thread isn't in the child.
+// So nobody may be in the middle of a folder while a process is copied; what the other locks protect starts anew.
+static pthread_mutex_t range_lock = PTHREAD_MUTEX_INITIALIZER;
+void dirs_lock_all(void) { pthread_mutex_lock(&dirs_lock); }
+void dirs_unlock_all(void) { pthread_mutex_unlock(&dirs_lock); }
+void dirs_after_fork(void) { pthread_mutex_init(&range_lock, NULL); }
 void dirs_after_clone(void) {  // macOS's part of them stayed behind
     pthread_mutex_init(&dirs_lock, NULL);
     for (struct dir *d = dirs; d; d = d->next) { d->d = NULL; d->held = NULL; }
@@ -130,6 +137,10 @@ SYS(getdents64) {
 SYS(lseek) {
     UNUSED;
     struct file *made_up = file_at(a);
+    if (made_up && made_up->kind == FILE_MEMORY && c < 2) {
+        struct memory_file *m = made_up->data;
+        return (long)(m->at = c ? m->at + b : b);
+    }
     if (made_up) return made_up->kind == FILE_FOLDER ? folder_seek(made_up, c ? 0 : (int64_t)b) : -29;
     if (c == 0 && dirs) {
         pthread_mutex_lock(&dirs_lock);
@@ -256,12 +267,32 @@ static long device_open(uint32_t number, int flags, uint64_t linux_flags) {
     return host ? err(open(host, flags)) : -6;
 }
 
+// O_TMPFILE: a file without a name in that folder. linkat can give it one.
+static long nameless_open(uint64_t at, const char *folder, uint64_t linux_flags, uint64_t mode) {
+    struct place p;
+    struct stat s;
+    int r = path_find((int)at, folder, 0, &p), fd;
+    if (r < 0) return r;
+    if (!(linux_flags & 3)) return -22;
+    if (stat(p.host, &s) < 0) return err(-1);
+    if (!S_ISDIR(s.st_mode)) return -20;
+    if (p.image) return -30;
+    char path[1100];
+    snprintf(path, sizeof path, "%s/.droidcrate-%d-%08x", p.host, getpid(), arc4random());
+    if ((r = may_change_folder(path)) < 0) return r;
+    // Readable in any case: giving it a name (SYS(linkat)) copies it, and Android's tombstones are open for writing only
+    fd = open(path, (flags_to_mac((int)(linux_flags & ~020040000ull)) & ~3) | O_RDWR | O_CREAT | O_EXCL, owner_making(false));
+    if (fd < 0) return err(-1);
+    owner_new(fd, path, (mode_t)mode & 07777 & ~me->umask, false);
+    unlink(path);
+    return fd;
+}
 SYS(openat) {
     UNUSED;
     struct place p;
     int flags = flags_to_mac((int)c);
     if (c & O_LINUX_PATH) flags &= ~3;
-    if ((c & 020040000) == 020040000) return -95;  // O_TMPFILE
+    if ((c & 020040000) == 020040000) return nameless_open(a, (const char *)b, c, d);
     int r = path_find((int)a, (const char *)b, c & 0100000 ? P_NOFOLLOW : 0, &p);
     if (r < 0) return r;
     int device = binder_device(p.guest);
@@ -332,8 +363,12 @@ SYS(readv) { UNUSED; struct file *s = file_at(a); return s ? in_one_piece(t, (in
 SYS(writev) { UNUSED; struct file *s = file_at(a); return s ? in_one_piece(t, (int)a, s, (void *)b, c, true) : err(writev((int)a, (void *)b, (int)c)); }
 SYS(preadv) { UNUSED; return err(preadv((int)a, (void *)b, (int)c, (off_t)d)); }
 SYS(pwritev) { UNUSED; return err(pwritev((int)a, (void *)b, (int)c, (off_t)d)); }
-SYS(pread64) { UNUSED; return err(pread((int)a, (void *)b, c, (off_t)d)); }
-SYS(pwrite64) { UNUSED; return err(pwrite((int)a, (void *)b, c, (off_t)d)); }
+long memory_pread(struct file *f, void *buf, uint64_t len, uint64_t at, bool write) {
+    long r = trace_memory(((struct memory_file *)f->data)->pid, at, buf, len, write);
+    return r < 0 ? -5 : r;
+}
+SYS(pread64) { UNUSED; struct file *m = file_at(a); return m && m->kind == FILE_MEMORY ? memory_pread(m, (void *)b, c, d, false) : err(pread((int)a, (void *)b, c, (off_t)d)); }
+SYS(pwrite64) { UNUSED; struct file *m = file_at(a); return m && m->kind == FILE_MEMORY ? memory_pread(m, (void *)b, c, d, true) : err(pwrite((int)a, (void *)b, c, (off_t)d)); }
 // What may no longer happen to a piece of shared memory: 2 shrinking, 4 growing, 8 and 16 new writable mappings
 uint32_t seals_of(int fd) { uint32_t seals = 0; fgetxattr(fd, "seals", &seals, sizeof seals, 0, 0); return seals; }
 SYS(ftruncate) {
@@ -365,15 +400,14 @@ SYS(fallocate) {
 SYS(close_range) {
     UNUSED;
     static struct proc_fdinfo fds[8192];
-    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&one);
+    pthread_mutex_lock(&range_lock);
     int n = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, sizeof fds) / (int)sizeof *fds;
     for (int i = 0; i < n; i++) {
         uint64_t fd = (uint64_t)fds[i].proc_fd;
         if (fd < a || fd > b || fd >= HIGH_FILES) continue;
         if (c & 4) fcntl((int)fd, F_SETFD, FD_CLOEXEC); else sys_close(t, fd, 0, 0, 0, 0, 0);
     }
-    pthread_mutex_unlock(&one);
+    pthread_mutex_unlock(&range_lock);
     return 0;
 }
 
@@ -429,7 +463,7 @@ SYS(fcntl) {
     UNUSED;
     int fd = (int)a;
     struct file *s = file_at(a);
-    bool real = s && (s->kind == FILE_EVENT || s->kind == FILE_PACKET || s->kind == FILE_NETLINK || s->kind == FILE_FUSE);  // macOS knows whether it blocks
+    bool real = s && (s->kind == FILE_EVENT || s->kind == FILE_PACKET || s->kind == FILE_NETLINK || s->kind == FILE_FUSE || s->kind == FILE_BLUETOOTH);  // macOS knows whether it blocks
     struct lock { int16_t type, whence; int32_t pad; int64_t start, len; int32_t pid; } *l = (void *)c;
     switch (b) {
     case 0: return copied(fd, err(fcntl(fd, F_DUPFD, (int)c)));
@@ -470,7 +504,7 @@ SYS(ppoll) {
         struct file *s = file_at((uint64_t)((struct pollfd *)a)[i].fd);
         if (s && s->kind == FILE_BINDER) binder_polled(t, s);
     }
-    int64_t end = ts ? (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ts->tv_sec * 1000000000 + ts->tv_nsec : 0;
+    int64_t end = ts ? wait_until(t, ts->tv_sec * 1000000000 + ts->tv_nsec) : 0;
     for (;;) {
         int64_t left = ts ? (end - (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 999999) / 1000000 : -1;
         // Linux always says when the other side has hung up, macOS only if asked
@@ -556,8 +590,8 @@ SYS(fstat) {
         return 0;
     }
     if (f_ && f_->kind != FILE_PACKET) {
-        struct owner o = {0, 0, f_->kind == FILE_FOLDER ? S_IFDIR | 0555 : f_->kind == FILE_CONTROL ? S_IFREG | 0644 : f_->kind == FILE_BINDER ? S_IFCHR | 0666
-            : f_->kind == FILE_NETLINK ? S_IFSOCK | 0777 : f_->kind == FILE_LOOP ? S_IFBLK | 0600 : 0600};
+        struct owner o = {0, 0, f_->kind == FILE_FOLDER ? S_IFDIR | 0555 : f_->kind == FILE_CONTROL || f_->kind == FILE_MEMORY ? S_IFREG | 0644 : f_->kind == FILE_BINDER ? S_IFCHR | 0666
+            : f_->kind == FILE_NETLINK || f_->kind == FILE_BLUETOOTH ? S_IFSOCK | 0777 : f_->kind == FILE_LOOP ? S_IFBLK | 0600 : 0600};
         if (f_->kind == FILE_FOLDER) proc_stat(folder_path(f_), &o);
         *(struct linux_stat *)b = made_up(&o, f_->kind == FILE_FOLDER ? inode_of(folder_path(f_)) : 1, f_->kind == FILE_BINDER ? 235 << 8 | 1 : 0);
         return 0;
@@ -631,7 +665,9 @@ static long owner_change(int fd, const char *host, uint32_t uid, uint32_t gid, i
     if (S_ISCHR(s.st_mode)) return 0;  // macOS's own device
     owner_settle(fd, host, &s);
     owner_get(&s, &o);
-    if (me->uid[3] && (uid != ~0u || o.uid != me->uid[3]) && !(uid == o.uid && o.uid == me->uid[3])) return -1;
+    // Root may, and who has the right for it: CAP_FOWNER or CAP_CHOWN. An owner may do all but give the file away.
+    bool may = !me->uid[3] || me->caps >> (mode >= 0 ? 3 : 0) & 1;
+    if (!may && !(o.uid == me->uid[3] && (uid == ~0u || uid == o.uid))) return -1;
     if (uid != ~0u) o.uid = uid;
     if (gid != ~0u) o.gid = gid;
     if (mode >= 0) {
@@ -810,6 +846,8 @@ static long statfs_out(const struct statfs *s, const char *guest, struct linux_s
     *o = (struct linux_statfs){.type = magic, .bsize = 4096, .blocks = (int64_t)(s->f_blocks * (s->f_bsize / 4096)), .bfree = (int64_t)(s->f_bfree * (s->f_bsize / 4096)),
         .bavail = (int64_t)(s->f_bavail * (s->f_bsize / 4096)), .files = (int64_t)s->f_files, .ffree = (int64_t)s->f_ffree,
         .fsid = {s->f_fsid.val[0], mounted ? (int)m.id : s->f_fsid.val[1]}, .namelen = 255, .frsize = 4096, .flags = 0x20 | readonly};
+    // Android's own files are a full partition of 4 GB, as on phones: up to Android 14, Settings adds its size to that of /data.
+    if (world->booted && !mounted) o->blocks = 1 << 20, o->bfree = o->bavail = 0;
     return 0;
 }
 SYS(fstatfs) {
@@ -876,7 +914,9 @@ SYS(linkat) {
         char open_file[1024];
         struct stat s;
         int fd = e & AT_LINUX_EMPTY_PATH ? (int)a : atoi((const char *)b + 14);
-        if (fstat(fd, &s) < 0 || !S_ISREG(s.st_mode) || !s.st_nlink || fcntl(fd, F_GETPATH, open_file) < 0) return -18;
+        if (fstat(fd, &s) < 0 || !S_ISREG(s.st_mode)) return -18;
+        if (!s.st_nlink) return err(fclonefileat(fd, AT_FDCWD, to, 0));  // a file without a name
+        if (fcntl(fd, F_GETPATH, open_file) < 0) return -18;
         return err(link(open_file, to));
     }
     HOST(from, a, b, P_NOFOLLOW);
@@ -1012,7 +1052,7 @@ SYS(ioctl) {
     case 0x540e: return err(ioctl(fd, TIOCSCTTY, 0));
     case 0x5411: { int n = 0; socklen_t size = sizeof n; if (getsockopt(fd, SOL_SOCKET, SO_NWRITE, &n, &size) < 0 && ioctl(fd, TIOCOUTQ, &n) < 0) return -25; *(int *)c = n; return 0; }  // not sent yet
     case 0x541b: if (s && s->kind == FILE_PACKET) { *(int *)c = (int)packet_waiting(fd); return 0; } return err(ioctl(fd, FIONREAD, c));
-    case 0x5421: if (s && s->kind != FILE_EVENT && s->kind != FILE_PACKET && s->kind != FILE_NETLINK && s->kind != FILE_FUSE) { s->nonblock = *(int *)c != 0; return 0; } return err(ioctl(fd, FIONBIO, c));
+    case 0x5421: if (s && s->kind != FILE_EVENT && s->kind != FILE_PACKET && s->kind != FILE_NETLINK && s->kind != FILE_FUSE && s->kind != FILE_BLUETOOTH) { s->nonblock = *(int *)c != 0; return 0; } return err(ioctl(fd, FIONBIO, c));
     case 0xc0184800: {  // DMA_HEAP_IOCTL_ALLOC
         struct { uint64_t len; uint32_t fd, fd_flags; uint64_t heap_flags; } *h = (void *)c;
         long memory = media_memory(h->len, h->fd_flags & 02000000);

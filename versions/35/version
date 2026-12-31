@@ -5,4 +5,4 @@ IMAGE=arm64-v8a-35_r02.zip SIZE=769099654
 SHA256=1e6ae4fca6449c07278a333311f0ef29c5101d1e3e18ba48fbe9bd2dc5006926
 DOWNLOAD="769 MB" DISK="2 GB"
 ART=art/prebuilt ART_BUILD=build/art/out    # the runtime for it: in the repository, or one's own build
-HAS="camera google"    # what not all versions have
+HAS="camera google 16k"    # what not all versions have

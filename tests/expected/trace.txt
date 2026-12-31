@@ -1,0 +1,169 @@
+-- look
+a child that wants to be traced: stop 19, event 0
+its registers                                                ok
+its memory                                                   ok
+change it                                                    ok
+memory that isn't there: I/O error
+sizes: 272 528 and the thread's pointer                                    ok
+registers that don't exist: Invalid argument
+go on: 0, and it ends: exit 42
+then it is gone: No such process
+-- attach
+a stranger may not look: -1 No such process
+attach to a busy child: 0 stop 19, event 0
+it stands still                                              ok
+/proc names the tracer                                       ok
+/proc about its state: t (tracing stop)
+attach once more: Operation not permitted
+go on: 0
+look while it runs: No such process
+it runs                                                      ok
+nothing to wait for: 0
+a signal stops it, too: stop 19, event 0
+leave it: 0
+it runs                                                      ok
+and ends: exit 5
+attach during read: 0 stop 19, event 0, three times more: stop 19, event 0, then: exit 33
+attach during pause: 0 stop 19, event 0, three times more: stop 19, event 0, then: killed by 15
+attach during nanosleep: 0 stop 19, event 0, three times more: stop 19, event 0, then: exit 7
+attach during usleep: 0 stop 19, event 0, three times more: stop 19, event 0, then: exit 8
+attach to itself: Operation not permitted
+to nobody: No such process
+-- breakpoints
+breakpoint: 0
+it is there                                                  ok
+stop 5, event 0, at the function: 1, code 1, address: 1, x0 = 20
+  step: stop 5, event 0, code 2, 4 on, x0 = 21
+stop 5, event 0, at the function: 1, code 1, address: 1, x0 = 21
+  step: stop 5, event 0, code 2, 4 on, x0 = 22
+stop 5, event 0, at the function: 1, code 1, address: 1, x0 = 22
+  step: stop 5, event 0, code 2, 4 on, x0 = 23
+then: exit 132
+the C library's system calls look like that                  ok
+and its code is what the file says                           ok
+breakpoint at a system call: stop 5, event 0, there: 1, x8 = 173
+  step: stop 5, event 0, 4 on, result right: 1
+then: exit 0
+-- steps
+walk: stop 5, event 0
+  04 sp-16
+  08 x29=sp
+  0c x9=5
+  10
+  18
+  1c
+  24
+  28 flags=6
+  2c
+  34
+  38 x10=walk+e0
+  3c x11=1122334455667788
+  40 x12=1122334455667788
+  44 x13=fffffffffffffff0
+  48 x14=fffffff0
+  4c
+  50 x15=1122334455667788
+  54
+  58
+  5c x10=1122334455667788
+  60
+  64 x1=room+8 x2=1122334455667788
+  68
+  6c
+  70
+  74 x3=a
+  84 x30=walk+78
+  88 x4=b
+  78
+  7c x16=walk+8c
+  8c
+  90 x17=walk+84
+  84 x30=walk+94
+  88
+  94
+  98 x5=tp
+  9c
+  a0 x5=0
+  a4 x8=ac
+  a8 x0=pid
+  ac flags=2
+  b0 x6=1
+  b4 x0=ffffffffffffffff
+  b8 x8=39
+  bc x0=fffffffffffffff7
+  c0 x7=fffffffffffffff7
+  c4 x9=a flags=0
+  c8 x9=0
+  d0
+  d4 x0=7
+  d8 x29=sp x30=? sp+16
+  out
+52 steps, v0 = 1122334455667788, v1 = a0000000a
+then: exit 7
+many steps, then: exit 132
+-- call
+run a function there: 0 stop 5, event 0, result 456
+it goes on where it was                                      ok
+then: exit 5
+-- signals
+a signal: stop 10, event 0, signal 10 code -6 from itself: 1
+a signal: stop 10, event 0, signal 10 code -6 from itself: 1
+a signal: stop 10, event 0, signal 10 code -6 from itself: 1
+a crash: stop 11, event 0, code 1, address 16
+without the signal it happens again: stop 11, event 0
+with it: killed by 11
+a step into the handler: stop 5, event 0, there: 1, x0 = 10
+-- calls
+call 172: stop 5 in a call, event 0, x0 is pid: 1, -1: 0, EBADF: 0
+call 172: stop 5 in a call, event 0, x0 is pid: 1, -1: 0, EBADF: 0
+call 57: stop 5 in a call, event 0, x0 is pid: 0, -1: 1, EBADF: 0
+call 57: stop 5 in a call, event 0, x0 is pid: 0, -1: 0, EBADF: 1
+call 94: stop 5 in a call, event 0, x0 is pid: 0, -1: 0, EBADF: 0
+then: exit 3
+-- events
+seize: 0, it runs on: 1, interrupt: 0, stop 5, event 128
+go on: 1, again: stop 5, event 128, leave: exit 5
+a stopped program: 1, seize: 0, woken it goes on to its end: 1
+a thread:
+  it: stop 5, event 3; exit 9; 
+  the new one: stop 19, event 0; exit 0; was named: 1
+a fork:
+  it: stop 5, event 1; exit 11; 
+  the new one: stop 19, event 0; exit 11; was named: 1
+a vfork:
+  it: stop 5, event 2; stop 5, event 5; exit 12; 
+  the new one: stop 19, event 0; exit 12; was named: 1
+another program:
+  it: stop 5, event 4; (itself); exit 21; 
+another program, without the option:
+  it: stop 5, event 0; exit 21; 
+the end:
+  it: stop 5, event 6; (code 100); exit 1; 
+-- many
+9 threads, stopped and left 20 times: 180 stops, ok
+then: exit 13
+-- young
+signals while a new thread hasn't begun: it stands still     ok
+ the signal is its next stop, at the same place              ok
+ and its handler runs                                        ok
+-- killed
+killed by another: SIGCHLD 1, killed by 9
+killed by its tracer: SIGCHLD 1, killed by 9
+-- timed
+nanosleep: in time
+futex: in time
+ppoll: in time
+select: in time
+epoll: in time
+stopped often: 1
+-- memory
+process_vm_readv: 8 1234
+/proc/PID/mem: 8 1234
+write to it: 8, now 5678
+where nothing is: -1 I/O error
+/proc/PID/maps shows its code                                ok
+/proc/PID/auxv shows where the program is                    ok
+then: exit 42
+-- orphans
+another process stops it: 1, and dies: runs on: 1, exit 5
+another process stops it: 1, and dies with it: runs on: 0, killed by 9

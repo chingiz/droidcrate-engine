@@ -1,4 +1,4 @@
-// A small JPEG encoder: baseline, 4:4:4, with an EXIF orientation tag. Plain C++, like dc_picture.h.
+// A small JPEG encoder: baseline, 4:4:4, with an EXIF orientation tag and thumbnail. Plain C++, like dc_picture.h.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -12,15 +12,16 @@ namespace droidcrate {
 
 class JpegEncoder {
    public:
+    // thumbnail: another JPEG, or nothing. Without `exif` there is no such block, as in a thumbnail itself.
     std::vector<uint8_t> encode(const Picture& picture, int width, int height, int quality,
-                                int orientationDegrees) {
+                                int orientationDegrees, const std::vector<uint8_t>& thumbnail = {}, bool exif = true) {
         out_.clear();
         out_.reserve(static_cast<size_t>(width) * height / 4 + 4096);
         bits_ = 0;
         nbits_ = 0;
         buildTables(quality);
         marker(0xD8);
-        writeExif(orientationDegrees);
+        if (exif) writeExif(orientationDegrees, thumbnail);
         writeQuant();
         writeFrame(width, height);
         writeHuffman();
@@ -148,7 +149,7 @@ class JpegEncoder {
         byte(m);
     }
 
-    void writeExif(int degrees) {
+    void writeExif(int degrees, const std::vector<uint8_t>& thumbnail) {
         uint16_t orientation = 1;
         switch (((degrees % 360) + 360) % 360) {
             case 90: orientation = 6; break;
@@ -157,7 +158,8 @@ class JpegEncoder {
             default: break;
         }
         marker(0xE1);
-        word(2 + 6 + 8 + 2 + 12 + 4);
+        const size_t second = 2 + 3 * 12 + 4;  // the thumbnail's IFD
+        word(static_cast<uint16_t>(2 + 6 + 8 + 2 + 12 + 4 + (thumbnail.empty() ? 0 : second + thumbnail.size())));
         const uint8_t header[] = {'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8};
         for (uint8_t b : header) byte(b);
         word(1);       // one IFD0 entry
@@ -167,8 +169,23 @@ class JpegEncoder {
         word(1);  // count
         word(orientation);
         word(0);
-        word(0);  // no next IFD
         word(0);
+        word(thumbnail.empty() ? 0 : 26);  // where the next IFD is, counted from "MM"
+        if (thumbnail.empty()) return;
+        const uint16_t entries[3][2] = {{0x0103, 6}, {0x0201, 26 + second}, {0x0202, static_cast<uint16_t>(thumbnail.size())}};
+        word(3);
+        for (const auto& entry : entries) {  // it is a JPEG, where it starts, how long it is
+            const bool isShort = entry[0] == 0x0103;
+            word(entry[0]);
+            word(isShort ? 3 : 4);
+            word(0);
+            word(1);
+            word(isShort ? entry[1] : 0);
+            word(isShort ? 0 : entry[1]);
+        }
+        word(0);
+        word(0);
+        out_.insert(out_.end(), thumbnail.begin(), thumbnail.end());
     }
 
     void writeQuant() {

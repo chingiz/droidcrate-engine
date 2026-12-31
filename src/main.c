@@ -58,8 +58,8 @@ _Noreturn void program_run(const char *path, char **argv, char **envp, bool rest
 
 static void usage(void) {
     puts("Runs an Android arm64 program on macOS, without a VM.\n\n"
-         "usage: droidcrate-engine [--root DIR] [--instance DIR] [--trace] PROGRAM [ARGS...]\n"
-         "       droidcrate-engine boot --instance DIR [--root DIR] [--port N] [--size WxH@DPI] [--fps N] [--set androidboot.X=Y] [--certificates DIR] [--trace]\n"
+         "usage: droidcrate-engine [--root DIR] [--instance DIR] [--pages 4|16] [--trace] PROGRAM [ARGS...]\n"
+         "       droidcrate-engine boot --instance DIR [--root DIR] [--port N] [--size WxH@DPI] [--fps N] [--pages 4|16] [--set androidboot.X=Y] [--certificates DIR] [--trace]\n"
          "       droidcrate-engine window DIR [--title T]   show the screen\n"
          "       droidcrate-engine camera DIR [on|off]      let Android's apps use the Mac's camera\n"
          "       droidcrate-engine status DIR   running or not\n"
@@ -67,6 +67,8 @@ static void usage(void) {
          "       droidcrate-engine --version\n\n"
          "  --instance DIR   a whole Android: its data is kept in this folder. Without it a program runs on its own.\n"
          "  --root DIR   Android's files (default: $DROIDCRATE_ENGINE_ROOT, then ../rootfs-35 next to this program)\n"
+         "  --pages 4|16 the size of memory pages, in KB. A whole Android 15 or newer has 16, as new phones do, and everything\n"
+         "               else 4. With 16 KB, apps need libraries that are built for it\n"
          "  --trace      print every system call the program makes");
 }
 
@@ -78,7 +80,7 @@ static void run_folder(char out[1024]) {
     if (!confstr(_CS_DARWIN_USER_TEMP_DIR, temp, sizeof temp)) die("no folder for temporary files");
     for (const char *c = opt.root; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
     if (!stat(opt.engine, &s)) h = (h ^ (uint64_t)s.st_mtimespec.tv_sec ^ (uint64_t)s.st_mtimespec.tv_nsec) * 1099511628211ull;
-    snprintf(out, 1024, "%sdce.%016llx", temp, h);
+    snprintf(out, 1024, "%sdce.%016llx%s", temp, h, opt.page > 4096 ? ".16k" : "");
 }
 
 // A command in a running Android sees what the programs see that its init starts: the same folders, and where Java code is.
@@ -155,6 +157,7 @@ int main(int argc, char **argv, char **envp) {
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc) strlcpy(root, argv[++i], sizeof root);
         else if (!strcmp(argv[i], "--instance") && i + 1 < argc) instance = argv[++i];
+        else if (!strcmp(argv[i], "--pages") && i + 1 < argc) opt.page = pages_given(argv[++i]);
         else if (!strcmp(argv[i], "--trace")) opt.trace = 1;
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else { usage(); return strcmp(argv[i], "--help") ? 2 : 0; }

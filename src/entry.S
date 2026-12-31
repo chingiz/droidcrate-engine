@@ -67,7 +67,6 @@ _dce_entry:
     mov x0, x16
     bl _dce_syscall
     b _dce_resume
-_dce_entry_end:
 
 // A signal arrived while we were on our way back: look again before leaving.
 _dce_recheck:
@@ -82,6 +81,7 @@ _dce_fault:
     mov x0, x19
     bl _dce_syscall_fault
     b _dce_resume
+_dce_entry_end:                         // up to here, a second signal finds us still in the call
 
 _dce_enter:
     mov x19, x0
@@ -93,7 +93,9 @@ _dce_enter:
 _dce_resume:
     mov x16, x19
     str wzr, [x16, #T_IN_HOST]
-    ldr w0, [x16, #T_FULL]
+    ldr x0, [x16, #T_PENDING]           // one that came after the last look, and before the line above
+    cbnz x0, 4f
+3:  ldr w0, [x16, #T_FULL]
     cbnz w0, _dce_full
     add x0, x16, #REG_V
     ldp q0, q1, [x0, #0]
@@ -145,6 +147,11 @@ _dce_resume:
 2:  ldr x30, [x16, #REG_X30]
     ldr x16, [x16, #REG_PC]             // a new program or a signal handler: x16 is free
     br x16
+4:  ldr x1, [x16, #T_MASK]              // blocked ones stay there. (macOS keeps those below 32 itself.)
+    and x1, x1, #0xffffffff80000000
+    bics x0, x0, x1
+    b.eq 3b
+    b _dce_recheck
 // Returning from a signal handler needs every register, x16 included. Only the kernel can do
 // that, so trap: our SIGTRAP handler puts the registers in place.
 _dce_full:

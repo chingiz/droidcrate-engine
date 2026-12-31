@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- A triangle by WebGL, for scripts/test-android.sh. WebView allows WebGL only once its view has been drawn, so it waits a moment. -->
+<meta name=viewport content="width=device-width"><body style="margin:0;background:#fff;font:24px sans-serif"><canvas id=c width=300 height=300></canvas><p id=o>starting</p><script>
+setTimeout(function(){
+var c=document.getElementById('c'),o=document.getElementById('o'),g=c.getContext('webgl')||c.getContext('experimental-webgl');
+function say(t){o.textContent=t;console.log('GLTEST '+t)}
+if(!g)say('no WebGL');else{
+ function sh(t,s){var x=g.createShader(t);g.shaderSource(x,s);g.compileShader(x);if(!g.getShaderParameter(x,g.COMPILE_STATUS))say(g.getShaderInfoLog(x));return x}
+ var p=g.createProgram();g.attachShader(p,sh(g.VERTEX_SHADER,'attribute vec2 a;uniform float r;varying vec2 v;void main(){v=a;gl_Position=vec4(a.x*cos(r)-a.y*sin(r),a.x*sin(r)+a.y*cos(r),0.,1.);}'));
+ g.attachShader(p,sh(g.FRAGMENT_SHADER,'precision mediump float;varying vec2 v;void main(){gl_FragColor=vec4(v*.5+.5,.4,1.);}'));g.linkProgram(p);g.useProgram(p);
+ g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array([-.8,-.8,.8,-.8,0,.8]),g.STATIC_DRAW);
+ var a=g.getAttribLocation(p,'a');g.enableVertexAttribArray(a);g.vertexAttribPointer(a,2,g.FLOAT,false,0,0);var r=g.getUniformLocation(p,'r'),n=0,t0=0;
+ (function f(t){g.clearColor(.1,.1,.2,1);g.clear(g.COLOR_BUFFER_BIT);g.uniform1f(r,n<60?n/10:0);g.drawArrays(g.TRIANGLES,0,3);if(!n)t0=t;
+  if(++n==61){var b=new Uint8Array(8);g.readPixels(150,150,1,1,g.RGBA,g.UNSIGNED_BYTE,b);g.readPixels(3,3,1,1,g.RGBA,g.UNSIGNED_BYTE,b.subarray(4));
+   say('WebGL draws: middle '+b[0]+' '+b[1]+' '+b[2]+', corner '+b[4]+' '+b[5]+' '+b[6]+', error '+g.getError()+', '+Math.round(60000/(t-t0))+' pictures/s')}
+  else requestAnimationFrame(f)})(0)}
+},500)
+</script>

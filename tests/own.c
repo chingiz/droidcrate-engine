@@ -117,6 +117,18 @@ __asm__(".text\ncount_up: ldxr w1, [x0]\n add w1, w1, #1\n stxr w2, w1, [x0]\n c
         // the same with the load behind the store, as in Android 12's liblog.so
         "swap2: b 2f\n1: stlxr w4, w2, [x0]\n cbz w4, 3f\n2: ldaxr w3, [x0]\n cmp w3, w1\n b.eq 1b\n clrex\n3: mov w0, w3\n ret\n .space 64\n");
 
+// Adds 1 to a number, and before each try calls code that is in the number's page. Returns how many tries that took.
+long between(uint32_t *, void *);
+__asm__("between: stp x29, x30, [sp, #-48]!\n stp x19, x20, [sp, #16]\n str x21, [sp, #32]\n mov x19, x0\n mov x20, x1\n mov x21, #0\n"
+        "1: add x21, x21, #1\n cmp x21, #1000\n b.eq 2f\n blr x20\n ldaxr w3, [x19]\n add w3, w3, #1\n stlxr w4, w3, [x19]\n cbnz w4, 1b\n"
+        "2: mov x0, x21\n ldr x21, [sp, #32]\n ldp x19, x20, [sp, #16]\n ldp x29, x30, [sp], #48\n ret\n");
+
+// A function as Clang makes it with -fsanitize=shadow-call-stack: a second copy of its return address goes to where x18 points.
+// (On Linux that is a stack. macOS leaves 0 in x18, so here too, and the engine leaves these two instructions out.)
+long shadow(long);
+__asm__("shadow: mov x18, #0\n .inst 0xf800865e\n sub sp, sp, #32\n stp x29, x30, [sp, #16]\n add x0, x0, #1\n bl 1f\n ldp x29, x30, [sp, #16]\n add sp, sp, #32\n"
+        " .inst 0xf85f8e5e\n ret\n1: add x0, x0, #1\n ret\n");
+
 int main(int argc, char **argv) {
     char b[8192];
     if (argc > 2) {
@@ -127,6 +139,7 @@ int main(int argc, char **argv) {
         if (odd) OK("a library: svc #0x1337", RR(odd, SYS_getpid, 0, 0, 0, 0, 0, 0) == getpid());
     }
     OK("getpid", R(SYS_getpid) == getpid());
+    OK("a second copy of the return address", shadow(40) == 42);
     OK("svc with another number", RR(raw_odd, SYS_getpid, 0, 0, 0, 0, 0, 0) == getpid());
     OK("an error comes back as -errno", R(SYS_openat, AT_FDCWD, "/no/such/file", O_RDONLY) == -ENOENT);
     OK("an unknown call", R(4000) == -ENOSYS);
@@ -178,6 +191,8 @@ int main(int argc, char **argv) {
     memcpy(p + 32, swap2, 64);
     __builtin___clear_cache((char *)p, (char *)(p + 64));
     OK("  the other way round", change(value, 7, 9) == 7 && *value == 9 && change(value, 7, 8) == 9 && *value == 9);
+    write_call(p + 64, SYS_getppid, 0);
+    OK("  from another page, with a call to this one before", between(value, p + 64) < 10 && *value == 10);
     *value = 0;
     pthread_t all[4];
     for (int i = 0; i < 4; i++) pthread_create(&all[i], NULL, count_many, p);

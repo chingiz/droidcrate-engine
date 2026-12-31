@@ -66,7 +66,8 @@ void proc_forked(int pid) { static _Atomic unsigned n; children[n++ % 16] = pid;
 
 static bool dead(int pid) { return kill(pid, 0) < 0 && errno == ESRCH; }
 
-static struct proc *slot_new(int pid) {
+// `like`: what the others get to see from the first moment on, or NULL
+static struct proc *slot_new(int pid, const struct proc *like) {
     world_lock();
     int at = -1;
     for (int i = 0; i < MAX_PROCS; i++) if (world->pids[(pid + i) % MAX_PROCS] == pid) at = (pid + i) % MAX_PROCS;
@@ -74,6 +75,10 @@ static struct proc *slot_new(int pid) {
     for (int i = 0; at < 0 && i < MAX_PROCS; i++) if (dead(world->pids[i])) at = i;
     if (at < 0) { world_unlock(); die("too many processes"); }
     struct proc *p = slot_at(at);
+    if (like) {
+        atomic_store(&world->pids[at], 0);     // it may be there from another one that had this number
+        *p = *like;
+    }
     p->pid = pid;
     atomic_store(&world->pids[at], pid);
     world_unlock();
@@ -117,13 +122,12 @@ void proc_after_fork(int parent) {
     struct proc *old = me;
     char copy[PAGE];
     memcpy(copy, own_args, sizeof copy);
-    me = slot_new(getpid());
-    int pid = me->pid;
-    memcpy((char *)me + sizeof me->pid, (char *)old + sizeof old->pid, sizeof *me - sizeof me->pid);
-    me->pid = pid;
-    me->parent = parent;
-    me->tracer = 0;
-    me->start = started(pid);
+    // Complete before anybody can find it: our parent may send a signal at once, and it is refused if the user isn't there yet.
+    struct proc like = *old;
+    like.parent = parent;
+    like.tracer = 0;
+    like.start = started(getpid());
+    me = slot_new(getpid(), &like);
     args_map();
     memcpy(own_args, copy, sizeof copy);
 }
@@ -214,6 +218,7 @@ void world_open(const char *run, const char *root) {
                      r[6] & 15, r[7], (r[8] & 0x3f) | 0x80, r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
             cache_folder(world->cache);
             world->api = api_of(root);
+            world->page = opt.page ? opt.page : 4096;
             strlcpy(world->root, root, sizeof world->root);
         }
         world_unlock();
@@ -225,7 +230,7 @@ void world_open(const char *run, const char *root) {
     struct proc *p = proc_find(pid);
     if (!p || p->start != start) {  // not one of ours before
         if (p) proc_gone(pid);
-        p = slot_new(pid);
+        p = slot_new(pid, NULL);
         memset((char *)p + sizeof p->pid, 0, sizeof *p - sizeof p->pid);
         p->start = start;
         p->parent = getppid();

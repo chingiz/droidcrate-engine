@@ -40,7 +40,8 @@ are, and what each can do, is [below](#android-versions).
 
 The image is the one that Google makes for its emulator. The setup leaves out what needs the emulator's hardware, and puts in our
 own drivers and runtime. Up to version 0.3 it was redroid's build of Android 15, whose data Google's can't use:
-`scripts/move-device.py OLD NEW` moves apps, their data and files from an instance of that time to a new one.
+`scripts/move-device.py OLD NEW` moves apps, their data and files from an instance of that time to a new one. As when Android is
+updated, `code_cache` stays behind: apps keep there what they have made for one edition of Android.
 
 A clone next to a clone of droidcrate is found by it.
 
@@ -57,13 +58,15 @@ adb -s 127.0.0.1:5650 install app.apk
 ./build/droidcrate-engine --instance ~/my-android sh                  # a root shell inside
 ./build/droidcrate-engine --instance ~/my-android ip link set eth0 down   # take it offline
 ./build/droidcrate-engine boot --instance ~/my-android --certificates ~/my-cas   # it also trusts the authorities in ~/my-cas
+./build/droidcrate-engine boot --instance ~/my-android --pages 4                 # memory pages of 4 KB; Android 15 and 16 have 16 KB otherwise
 ./build/droidcrate-engine camera ~/my-android on                      # apps see what the Mac's camera sees; or off
 ./build/droidcrate-engine status ~/my-android                         # does it run?
 ./build/droidcrate-engine stop ~/my-android
 ```
 
 The folder holds that Android's data. Several can run at the same time, each with its own folder and port.
-What went wrong inside is in `run/engine.log`, with the callers of each crash. `run/kmsg` is Linux's log.
+What went wrong inside is in `run/engine.log`, with the callers of each crash; Android's own reports are
+in `/data/tombstones`. `run/kmsg` is Linux's log.
 An Android keeps the build of the engine it was started with (`run/droidcrate-engine`), so an update doesn't disturb it.
 
 The window is a phone, or a tablet or TV if the screen has the size of one, with a bar above it. In its screen the mouse is a
@@ -78,6 +81,7 @@ For apps that use Google Play services there is [microG](https://microg.org), an
 ```sh
 ./scripts/google.sh                                                   # once: downloads it (113 MB) and makes rootfs-35-google/
 ./build/droidcrate-engine boot --root rootfs-35-google --instance ~/my-android --port 5650
+ROOT=rootfs-33 ./scripts/google.sh                                    # the same for Android 13, and so for each version
 ```
 
 An instance can be started with and without it. Its data stays: Android takes the change for an update of itself.
@@ -98,21 +102,29 @@ Single Android programs run too, without starting Android:
 | Download, on disk | 306 MB, 1 GB | 498 MB, 1.2 GB | 548 MB, 1.5 GB | 640 MB, 1.6 GB | 690 MB, 1.7 to 2 GB | 769 MB, 2 GB | 811 MB, 2.2 GB |
 | Memory when idle | 1.3 GB | 1.0 GB | 1.1 GB | 1.2 GB | 1.5 GB | 1.7 GB | 1.7 GB |
 | Apps, window, adb, internet, files, location, sound, going offline | yes | yes | yes | yes | yes | yes | yes |
-| Cameras | not yet | not yet | not yet | not yet | yes | yes | yes |
-| Google Play services (microG) | not yet | not yet | not yet | not yet | not yet | yes | not yet |
-| Recording H.264 video | no | yes | yes | yes | yes | yes | yes |
+| Cameras | yes | yes | yes | yes | yes | yes | yes |
+| Memory pages | 4 KB | 4 KB | 4 KB | 4 KB | 4 KB | 16 KB, or 4 | 16 KB, or 4 |
+| Google Play services (microG) | yes | yes | yes | yes | yes | yes | yes |
+| `lldb`, `strace`, crash reports of native code | yes | yes | yes | yes | yes | yes | yes |
+| Recording video (H.264) | yes | yes | yes | yes | yes | yes | yes |
 | Screenshots of `FLAG_SECURE` screens | no | no | no | no | no | yes | yes |
-| droidcrate's 15 checks | 13 | 13 | 13 | 13 | 14 | 14, and 15 with microG | 14 |
+| droidcrate's 15 checks: without, and with microG | 14, 15 | 14, 15 | 14, 15 | 14, 15 | 14, 15 | 14, 15 | 14, 15 |
 
 Android 12 to 14 run with the newer runtime of Android 15. On phones Google updates that part by itself since Android 12, and
 the one of Android 15 is made for all of them. So their setup downloads Android 15 as well, if it isn't there.
 
 Android 7.0 is as Google left it in 2017: its WebView is version 52, and it doesn't know the certificate authority of Let's
-Encrypt, so apps can't open sites that use it (`boot --certificates` can add it). Its own H.264 encoder crashes; VP8 works.
+Encrypt, so apps can't open sites that use it (`boot --certificates` can add it). One thing isn't as Google left it: 65
+functions of its H.264 encoder, written by hand in assembly, take a number of 32 bits for one of 64. Whatever is in the
+other half then becomes part of an address, and the encoder crashed at the first picture. `versions/24/fix-encoder.py` puts
+the missing instructions behind the code of the file, as Google did in its source later, and the same for the decoder.
 
-Android 10 and 11 are as they were in 2019 and 2021, with WebView 74 and 83. In Android 10, `am start -W` never returns for an
-activity that ends at once, and an app that is installed in the first second or two after the start waits forever for a service
-that isn't there yet. Both are bugs of its own; `droidcrate` waits for that service.
+Android 10 and 11 are as they were in 2019 and 2021, with WebView 74 and 83. In Android 10, `am start -W` never returns for
+an activity that ends at once, and an app that is installed in the first second or two after the start waits forever for a
+service that isn't there yet. Both are bugs of its own; `droidcrate` waits for that service. The very first start of a new
+Android 11 ends with a black screen about once in ten times, because its first screen closes in the moment in which Android
+restarts it. The launcher then has to be started by hand (`am start -a android.intent.action.MAIN -c
+android.intent.category.HOME`), which `droidcrate` does.
 
 An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code, whatever the version of Android.
 
@@ -127,8 +139,9 @@ An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code
   at any time), so that processes share it and don't start by rewriting it.
 - A rewritten system call jumps to `src/entry.S`, then to a C function in `src/sys*.c` that does the
   same thing with macOS calls.
-- Android has 4 KB pages compiled in and macOS has 16 KB pages. `src/sys_mem.c` keeps track of the
-  quarters of pages that are shared between mappings.
+- Android up to 14 has memory pages of 4 KB, and macOS has 16 KB. `src/sys_mem.c` keeps track of the
+  quarters of pages that are shared between mappings. Android 15 and 16 have 16 KB by themselves, as new phones do.
+  With `--pages 4` they run apps whose libraries aren't built for that, and microG's aren't.
 - A compiler needs memory it can write and run. ART maps one file twice, once for each;
   macOS won't run pages of an unsigned file, so `src/sys_mem.c` puts ordinary shared memory behind both.
 - Binder, the way Android's processes call each other, is a driver in Linux's kernel. Here it is a
@@ -146,7 +159,15 @@ An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code
 - `boot --certificates DIR` lets Android trust more authorities than its own. The files are PEM, named like Android's: the
   number that `openssl x509 -subject_hash_old` prints, and `.0`. `src/boot.c` makes a list of both for each start, and shows
   it in place of `/system/etc/security/cacerts`, and on Android 14 and up of conscrypt's. `rootfs-35/` and the like stay as they are.
+- `src/bluetooth.c` plays a Bluetooth chip, from Android 12 on. Google's driver talks to it through a Linux Bluetooth socket.
+  It answers what Android asks while Bluetooth is switched on, has an address of its own in each instance, and hears nobody.
+  Settings has pages that crash on a phone without one. `phone/droidcrate_bluetooth*` tells Android that it is there, and
+  `phone/droidcrate-bluetooth.apk` that it is off at first.
 - `src/bpf.c` accepts Android's network filters and stores their tables, but never runs them.
+- `src/trace.c` is `ptrace`, which debuggers, `strace` and Android's own crash reports need. A traced thread stops inside
+  the engine, never while it holds a lock, leaves its registers in the shared file, and answers questions about its memory
+  until it may go on. So it needs no rights from macOS. The debugger sees Android's code as it was before `src/patch.c`
+  changed it, and its breakpoints land in the rewritten copy, too. Single steps are worked out by the engine.
 - `src/quirks.c` lists the functions in Android's files that are replaced by a fixed answer.
 - `drivers/` has what a phone maker adds to Android: drivers for the screen (`display.cpp`), for graphics memory (`gralloc.c`,
   `mapper.c`) and for drawing. The last one is Google's SwiftShader, a Vulkan that draws with the CPU; its shaders avoid
@@ -161,22 +182,28 @@ An app needs 64-bit Arm code, or none of its own. Macs can't run 32-bit Arm code
 - `phone/` fits Android to that phone, without any code: the size of its round corners, so that the clock keeps clear of
   them, and that holding Power opens the power menu. Android's camera app gets its picture at the top and its buttons above
   Android's own; it was made for shorter screens, and before Android 15 drew apps behind its bars.
+- `phone/wallpaper.svg` is the wallpaper, and `phone/droidcrate-wallpaper.jpg` the picture that Android gets (`sips` makes one of
+  the other). It is as narrow as a phone, because Android's launcher shows the left side of a wider one. A wallpaper that
+  somebody has chosen stays.
 - `versions/` has what is special about each version of Android: which image, what is left out of it, and the settings it
   starts with.
 - Android 7 uses register x18 for itself. macOS keeps it for programs that were built for macOS 12, so the engine is built
   a second time as such a one, `droidcrate-engine-old`, and starts that by itself when it is needed. macOS decides this when a
   program starts, not when it forks, so there `fork` is a new process that takes over its parent's memory (`src/fork.c`).
+  The Bluetooth of newer versions keeps a second copy of its return addresses where x18 points, as a protection. The engine
+  leaves those two instructions out (`src/patch.c`), and the first copy, on the normal stack, is used as before.
 - `tools/` are two small commands for old versions: one sets the location, which Android 12 can do by itself, and for 7 one hands
   the Mac's proxy to Android, whose Ethernet ignored it then. `nowait.c` spares Android 14 five seconds of waiting at every start.
 - `src/selinux.c` answers for SELinux, without which Android's own programs refuse to start. It allows everything.
 - `google/` makes microG a part of Android, in a copy of its files. Apps check that Google signed Play services, so Android
   has to show them Google's signature for microG. The rule for that is as narrow as LineageOS's: only for its two packages, and
-  only if microG's own key signed them. It is one small file that Android's server loads before its own classes
+  only if microG's own key signed them. It is one small file for each version that Android's server loads before its own classes
   (`GoogleSignature.java`, `Patch.java`). The rest are lists of what microG may do, and its settings at the start.
 
 Android's runtime (ART) is a rebuilt one, because macOS doesn't allow its heap where it normally is
 ([art/README.md](art/README.md)). The back and front camera are a program of ours that Android
-starts like a phone maker's (`camera/`).
+starts like a phone maker's (`camera/`). Up to Android 12L they are a library instead (`camera/hal3.cpp`), which Google's
+own camera service loads; Android 11 comes without that service, so it has a small one of ours (`drivers/hal-service.cpp`).
 
 - The cameras show a test picture, or what the Mac's camera sees. macOS gives its camera to apps, so a small one,
   `droidcrate.app` (`mac-camera/`), has it, and hands the pictures over in shared memory. It runs the Mac's camera only
@@ -250,21 +277,19 @@ The linked list shows what the moved heap costs: one more instruction per step.
 
 - Google Play services are microG's, if you switch them on: there is no Play Store, no buying in apps and no Play Integrity, and
   what microG hasn't rebuilt is missing.
-- The camera and Google Play services aren't there on every version yet, see [Android versions](#android-versions). Android 7 has
-  no OpenGL ES 1 and no WebGL.
-- Android runs with 4 KB pages, as on most phones. So it can't show whether an app works on a phone with 16 KB pages.
+- Android 7, 10 and 11 have no OpenGL ES 1.
 - In the window, only the letters of an American keyboard can be typed. Pinching and pasting haven't been tried yet.
-- No debuggers (`ptrace`), so Android writes no crash reports of native code; see `run/engine.log`. A program may ask to
-  be traced by its parent, as anti-tamper code does, but nobody can trace it. System call filters of apps have no effect.
+- Debuggers can't watch a variable (watchpoints). A thread can only be stopped in Android's code or between system calls,
+  not in the middle of one.
+- System call filters of apps have no effect.
 - Programs that aren't position-independent can't run, because macOS doesn't allow their addresses.
 - Network filters don't run: data limits, blocking single apps and VPN rules have no effect. `DnsResolver`, a newer
   way to look up names, fails; the usual one works. `ping` doesn't work.
-- On Android 11, "Power off" in the power menu hangs: init checks its disks then and waits forever for the last one.
 - Every app can see and change all files on shared storage, and see that other apps' folders exist. File systems that apps
   provide themselves (`StorageManager.openProxyFileDescriptor`) aren't supported.
-- `inotify` never reports anything. Signals above 31 to other processes are ignored. Threads can't have file tables of their own.
-- There is no Bluetooth. Android's Settings doesn't expect that: its page "Accessibility" crashes since Android 13, "Connected
-  devices" on 12 to 14 and 16, and "Developer options" on 14 and 15. The cameras have no focus, zoom, flash or exposure to change.
+- `inotify` never reports anything. Signals above 31 to other processes are ignored.
+- Bluetooth can be switched on from Android 12 on, but nobody is near: a search finds nothing, and connections end as with a
+  device that is out of reach. Older versions have none. The cameras have no focus, zoom, flash or exposure to change.
 - Android's code is visibly changed in memory, so a program that hashes its own code notices.
   BoringSSL's startup check does and is switched off; anti-tamper code in apps may too.
 - A missing system call is reported by name.
@@ -276,17 +301,20 @@ The linked list shows what the moved heap costs: one more instruction per step.
 - Memory that is writable and executable at the same time works, but is slow. If new code is written through a second
   view into a page that has run already, it isn't rewritten.
 - A signal that arrives just before a blocking call starts is only handled when the call ends. Binder doesn't have this problem.
-- A 4 KB guard page inside a 16 KB page doesn't stop anything. ART's own guards are 16 KB.
+- With 4 KB pages, a guard page inside one of macOS's 16 KB pages doesn't stop anything. ART's own guards are 16 KB.
 
 ## Tests
 
 ```sh
 ./scripts/test.sh                        # compares with what real Linux said (tests/expected); needs the Android NDK
 ./scripts/test.sh commands               # only shell commands; doesn't need it
-./scripts/test-android.sh                # starts a new Android: a service, shared storage, shapes and colors, cameras, video, Settings; needs the SDK and NDK
+./scripts/test-android.sh                # starts a new Android: a service, shared storage, shapes and colors, cameras, video, WebGL, Bluetooth, new code for a class, Settings, a crash report, `strace`, the wallpaper, power off; needs the SDK and NDK
 API=33 ./scripts/test-android.sh 5670    # the same with Android 13 on another port, and so for each version
+PAGES=4 ./scripts/test-android.sh 5671   # the same with memory pages of 4 KB; also with API=36
 ENGINE=build/droidcrate-engine-old ./scripts/test.sh   # the build for Android 7, and that it keeps register x18
-./scripts/test-google.sh                 # starts a new Android with microG: Google's libraries for maps, location and more
+./scripts/test-lldb.sh                   # starts a new Android and debugs an app with C++ code in it; needs Android Studio; also with API=33
+LLDB=studio ./scripts/test-lldb.sh       # the same with Android Studio's own lldb instead of the NDK's
+./scripts/test-google.sh                 # starts a new Android with microG: Google's libraries for maps, location and more; also with API=33
 ./scripts/probes.sh ~/my-android 5650    # droidcrate's 15 checks on a started Android; needs its test project
 ./scripts/bench.sh ~/other-android 5651  # boot, app start, install, CPU and memory
 ```
@@ -311,11 +339,11 @@ their licenses and are never committed.
 ## Release
 
 ```sh
-echo 0.4.3 > VERSION
-scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.4.3-arm64.tar.gz
+echo 0.4.4 > VERSION
+scripts/dist.sh                                                   # build/dist/droidcrate-engine-0.4.4-arm64.tar.gz
 scripts/dist.sh "Developer ID Application: NAME (TEAM)" PROFILE   # the same, signed and notarized by Apple
 ```
 
-Upload it as release `v0.4.3` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
+Upload it as release `v0.4.4` of this repository, then set `ENGINE_VERSION` and `ENGINE_SHA256` in droidcrate. `PROFILE` is
 a login saved by `xcrun notarytool store-credentials PROFILE`. Since 0.4.3 droidcrate only installs an engine that is signed
 by its `ENGINE_TEAM`, so upload the signed one.

@@ -13,6 +13,8 @@
 #define T_STUB 808
 #define T_IN_HOST 816
 #define T_FULL 820
+#define T_MASK 856
+#define T_PENDING 904
 
 // Fixed pthread keys. Patched Android code reads them straight from the thread's key table.
 #define KEY_TP 320       // the value Android believes is in TPIDR_EL0
@@ -54,7 +56,7 @@ struct thread {
     struct regs r;            // Android's registers while we handle a system call
     uint64_t host_sp;
     uint64_t stub;            // where to return in the call's stub; 0: go to r.pc
-    uint32_t in_host;
+    uint32_t in_host;         // our code runs, also before a new thread begins: signals wait until it looks for them
     uint32_t full;            // restore every register, for returning from a signal handler
     // everything below is only used from C
     int tid;
@@ -69,15 +71,27 @@ struct thread {
     struct linux_siginfo info[65];
     char name[16];
     bool no_restart;               // this call isn't repeated after a signal, whatever Android asked for
+    uint64_t resumes;              // a stop has interrupted a call that starts again, with this stack pointer (a handler has another)
+    int64_t until;                 // when the wait in this call ends (CLOCK_UPTIME_RAW), or 0
     uint32_t reply_port;           // where binder's answers arrive
     _Atomic uint32_t binder_wait;  // waiting for binder: whose, plus one
     uint64_t step;                 // a page with instructions that can't run in their own (step_out)
     uint64_t fault[4];             // the last crash: pc, lr, fp, address
+    uint64_t again_at;             // the last fault that wasn't one any more when we looked (allowed_now), and
+    uint32_t again;                // which change of memory was the last one then
+    struct traced *traced;         // it is traced, see trace.c
+    int event;                     // what the tracer has to hear about: a new thread, say
+    uint64_t event_message;
+    bool stepping, stepped;        // it runs one instruction, or has
+    uint64_t svc_at;               // the system call that this instruction is; it runs in a place of ours
+    _Atomic bool waiting;          // for a child
+    struct own_files *own;         // its own table of descriptors
 };
 _Static_assert(offsetof(struct regs, sp) == REG_SP && offsetof(struct regs, pc) == REG_PC, "regs");
 _Static_assert(offsetof(struct regs, fpsr) == REG_FPSR && offsetof(struct regs, v) == REG_V, "regs");
 _Static_assert(offsetof(struct thread, host_sp) == T_HOST_SP && offsetof(struct thread, stub) == T_STUB, "thread");
 _Static_assert(offsetof(struct thread, in_host) == T_IN_HOST && offsetof(struct thread, full) == T_FULL, "thread");
+_Static_assert(offsetof(struct thread, mask) == T_MASK && offsetof(struct thread, pending) == T_PENDING, "thread");
 
 #define MAX_GROUPS 64
 struct file;
@@ -88,6 +102,7 @@ struct options {
     char exe[1024];           // the running program's Android path
     uint64_t stack, stack_end, stack_start;
     int trace;                // print each system call
+    uint32_t page;            // the size of Android's pages, for world_open
 };
 extern struct options opt;
 
@@ -118,6 +133,9 @@ void patch_lock(void);
 void patch_unlock(void);
 void patch_after_fork(void);
 uint32_t *stub_return_address(uint64_t stub);
+bool patch_in_stub(uint64_t pc);                           // in helper code that has no address of its own for Android
+void patch_show(uint64_t at, uint8_t *bytes, uint64_t n);  // make code that was read there look as if it was never rewritten
+long patch_put(uint64_t at, uint32_t w);                   // for a debugger: another instruction here
 
 // cache.c
 struct code {
@@ -151,6 +169,9 @@ void mem_lock(void);                                 // held across fork
 void mem_unlock(void);
 void mem_after_fork(void);
 void mem_begin(void);
+long mem_poke(uint64_t at, const void *from, uint64_t n);  // for a debugger: write within one page, whether the program may or not
+bool step_out(struct thread *t, uint64_t pc, uint64_t data, uint64_t *to);  // run the instruction there in a page of its own
+void step_undo(struct thread *t, ucontext_t *u);           // it failed: back to its own place
 
 // path.c
 #define P_NOFOLLOW 1
@@ -200,7 +221,8 @@ long folder_seek(struct file *f, int64_t to);
 
 // files.c: descriptors macOS has no equivalent for
 #define MAX_FILES 65536
-enum { FILE_BINDER = 1, FILE_EVENT, FILE_TIMER, FILE_EPOLL, FILE_FOLDER, FILE_CONTROL, FILE_SIGNAL, FILE_WATCH, FILE_NETLINK, FILE_PACKET, FILE_LOOP, FILE_FUSE,
+enum { FILE_BINDER = 1, FILE_EVENT, FILE_TIMER, FILE_EPOLL, FILE_FOLDER, FILE_CONTROL, FILE_SIGNAL, FILE_WATCH, FILE_NETLINK, FILE_PACKET, FILE_LOOP, FILE_FUSE, FILE_MEMORY,
+       FILE_BLUETOOTH,
        FILE_PATH };  // the last: O_PATH on something that macOS can't open; its data is a struct place
 struct file { int kind, uses; _Atomic int nonblock; void *data; struct file *next; };
 extern struct file *_Atomic files[MAX_FILES];
@@ -215,6 +237,8 @@ void fuse_hello(int fd);
 void file_close(int fd);
 long file_read(struct thread *t, int fd, struct file *f, void *buf, uint64_t len);
 long file_write(int fd, struct file *f, const void *buf, uint64_t len);
+struct memory_file { int pid; uint64_t at; };           // /proc/PID/mem
+long memory_pread(struct file *f, void *buf, uint64_t len, uint64_t at, bool write);
 void files_after_fork(void);
 long control_write(struct file *f, const char *buf, uint64_t len);
 long control_read(struct file *f, char *buf, uint64_t len);
@@ -234,6 +258,12 @@ long packet_read(struct thread *t, int fd, void *buf, uint64_t len);
 long packet_write(struct thread *t, int fd, const void *buf, uint64_t len);
 long packet_waiting(int fd);
 
+// bluetooth.c
+long bluetooth_open(int protocol, uint64_t flags);
+long bluetooth_bind(struct file *f, const uint16_t *to, uint64_t len);
+long bluetooth_write(struct file *f, const uint8_t *p, uint64_t len);
+void bluetooth_close(void *data);
+
 // netlink.c
 struct iovec;
 struct netlink_header { uint32_t group, len; };      // in front of every message
@@ -249,6 +279,7 @@ void network_set(bool up);
 
 // boot.c, main.c
 int boot(const char *root, int argc, char **argv);
+uint32_t pages_given(const char *kilobytes);         // for opt.page
 int instance_stop(const char *dir);
 void instance_use(const char *dir);
 bool instance_running(void);
@@ -275,13 +306,23 @@ void binder_after_fork(struct thread *t);
 // signal.c
 void signals_init(void);
 void signals_after_fork(void);
+long signal_file_read(int fd, void *buf, uint64_t len);
 void signals_after_clone(void);
 void dirs_after_clone(void);
+void dirs_lock_all(void);
+void dirs_unlock_all(void);
+void dirs_after_fork(void);
+void folders_after_fork(void);
+void timers_after_fork(void);
 void signals_before_exec(void);
 void signals_thread_start(struct thread *t);
 bool signals_waiting(struct thread *t);
 bool signals_deliver(struct thread *t, long *ret, uint64_t x0, bool restartable);
 void signals_queue(struct thread *t, int sig, const struct linux_siginfo *info);
+extern uint64_t signal_svc;                          // a system call that single steps use
+int signal_next(struct thread *t, struct linux_siginfo *i);
+bool signal_act(struct thread *t, struct regs *r, int sig, const struct linux_siginfo *i, int call, bool crash);
+void signals_mask(struct thread *t);
 int sig_to_mac(int sig);
 int sig_to_linux(int sig);
 
@@ -292,6 +333,8 @@ struct thread *thread_find(int tid);
 void thread_only_me(void);                           // after fork
 void threads_hold(bool stop);
 int raise_in(struct thread *t, int sig);
+void thread_kick(int tid);                           // interrupt it; -1: all that wait for a child. Safe in a signal handler
+long wait_child(struct thread *t, int which, int *status, int options, void *usage);
 _Noreturn void thread_exit(struct thread *t, int code);
 long err(long r);                                    // macOS result -> Linux result
 int errno_to_linux(int e);
@@ -300,7 +343,35 @@ const char *syscall_name(unsigned nr);
 _Noreturn void die(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+// trace.c
+struct traced;
+void trace_kicked(struct thread *t, bool outside);
+bool trace_waiting(struct thread *t);
+void trace_run(struct thread *t, struct regs *r, int call, int sig, struct linux_siginfo *info);
+void trace_step_again(struct thread *t, struct regs *r);
+bool trace_before_call(struct thread *t);
+int64_t wait_until(struct thread *t, int64_t ns);
+bool trace_after_call(struct thread *t, long ret, uint64_t first, int restart);
+void trace_begin(struct thread *t, bool program);
+void trace_new_thread(struct thread *t, const struct traced *from, uint64_t flags);
+void trace_thread_event(struct thread *t, int tid, uint64_t flags);
+void trace_forked(struct thread *t, int child, uint64_t flags);
+void trace_thread_ends(struct thread *t, int code, bool last);
+void trace_process_ends(uint32_t status);
+bool trace_send(int tid, const struct linux_siginfo *i);
+bool trace_stopped(int tid);
+void trace_killed(int pid);
+long trace_memory(int pid, uint64_t at, uint8_t *buf, uint64_t n, bool write);
+bool trace_any(void);
+long trace_wait(struct thread *t, int which, int *status, int options, void *usage);
+
 typedef long (*syscall_fn)(struct thread *t, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
+// own_files.c
+void own_files_new(struct thread *t);
+void own_files_free(struct thread *t);
+void own_files_settle(struct thread *t);
+long own_files_call(struct thread *t, unsigned nr, const uint64_t *x, syscall_fn call);
+
 #define SYS(name) long sys_##name(struct thread *t, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 #define UNUSED (void)t, (void)a, (void)b, (void)c, (void)d, (void)e, (void)f
 #endif

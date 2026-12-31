@@ -117,8 +117,11 @@ try:
         for place in "data/data", "data/user_de/0":
             a, b = os.path.join(old, place, package), os.path.join(new, place, package)
             if not os.path.isdir(a) or not os.path.isdir(b): continue
-            for name in os.listdir(b): remove(os.path.join(b, name))
-            for name in os.listdir(a): clone(os.path.join(a, name), os.path.join(b, name))
+            # Not code_cache: apps keep what they have made for one edition of Android there, and Android empties it when it is updated
+            for name in os.listdir(b):
+                if name != "code_cache": remove(os.path.join(b, name))
+            for name in os.listdir(a):
+                if name != "code_cache": clone(os.path.join(a, name), os.path.join(b, name))
 
     # The files in shared storage; the folders that apps have there only with their apps
     a, b = os.path.join(old, "data/media/0"), os.path.join(new, "data/media/0")

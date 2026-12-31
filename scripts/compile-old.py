@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 
+import server_path
+
 TOP = pathlib.Path(__file__).resolve().parent.parent
 ROOT = pathlib.Path(sys.argv[1]).resolve()
 ALL = "all" in sys.argv
@@ -51,13 +53,21 @@ def boot(jars):
         f.replace(BOOT / f.name)
 
 
+def with_rule(odex):
+    """Google Play services (scripts/google.sh) put a changed class before services.jar's."""
+    return odex.name == "services.odex" and (ROOT / server_path.RULE[1:]).exists()
+
+
 def app(odex):
     jar = next(f for f in (odex.parent.parent.parent / (odex.stem + kind) for kind in (".apk", ".jar")) if f.exists())
     jar = "/" + str(jar.relative_to(ROOT))
     out = "/" + str(odex.relative_to(ROOT))
-    failed = dex2oat(["--boot-image=/system/framework/boot.art", "--runtime-arg", "-classpath", "--runtime-arg", "&",
+    changed = with_rule(odex)
+    failed = dex2oat(["--boot-image=/system/framework/boot.art", "--runtime-arg", "-classpath", "--runtime-arg", server_path.RULE if changed else "&",
                       "--dex-file=/dex.tmp" + jar, "--dex-location=" + jar, "--oat-file=" + out + ".new"], 2)
     if not failed:
+        if changed:
+            server_path.hide(odex.with_name(odex.name + ".new"))
         odex.with_name(odex.name + ".new").replace(odex)
     return jar, failed
 
@@ -67,7 +77,7 @@ def main():
     apps += [f.with_suffix("") for f in (ROOT / "system").rglob("*.odex.orig") if not f.with_suffix("").exists()]
     first = BOOT / "boot.oat"
     again = ALL or not first.exists() or not ours(first)
-    todo = sorted(f for f in apps if again or not f.exists() or not ours(f))
+    todo = sorted(f for f in apps if again or not f.exists() or not ours(f) or (with_rule(f) and not server_path.knows_rule(f)))
     if not again and not todo:
         return
     for f in ([f for f in BOOT.iterdir() if f.suffix in (".oat", ".art")] if again else []) + todo:

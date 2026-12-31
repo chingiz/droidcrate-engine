@@ -76,7 +76,9 @@ int linux_tid(void) {
 
 struct thread *thread_new(void) {
     struct thread *t = mmap((void *)place, PAGE_UP(sizeof *t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    return t == MAP_FAILED ? NULL : t;
+    if (t == MAP_FAILED) return NULL;
+    t->in_host = 1;                    // until dce_enter
+    return t;
 }
 
 static void thread_attach(struct thread *t, uint64_t tp) {
@@ -97,6 +99,12 @@ struct thread *thread_find(int tid) {
     while (t && t->tid != tid) t = t->next;
     pthread_mutex_unlock(&threads_lock);
     return t;
+}
+
+void thread_kick(int tid) {
+    if (pthread_mutex_trylock(&threads_lock)) return;  // maybe it is the interrupted thread that has it: next time
+    for (struct thread *t = threads; t; t = t->next) if (tid < 0 ? t->waiting : t->tid == tid) pthread_kill(t->host, SIGEMT);  // KICK, see signal.c
+    pthread_mutex_unlock(&threads_lock);
 }
 
 // Stop all threads but this one, or let them go on
@@ -121,13 +129,15 @@ void thread_only_me(void) {
 }
 
 void thread_exit(struct thread *t, int code) {
+    trace_thread_ends(t, code, threads == t && !t->next);
+    own_files_free(t);
     pthread_mutex_lock(&threads_lock);
     struct thread **p = &threads;
     while (*p != t) p = &(*p)->next;
     *p = t->next;
     bool last = !threads;
     pthread_mutex_unlock(&threads_lock);
-    if (last) _exit(code);
+    if (last) { trace_process_ends((uint32_t)code << 8); _exit(code); }
     task_remove(t->tid);
     if (t->clear_tid) {
         atomic_store((_Atomic uint32_t *)t->clear_tid, 0);
@@ -146,7 +156,7 @@ void thread_exit(struct thread *t, int code) {
     pthread_exit(NULL);
 }
 
-struct start { struct thread *t; uint64_t tp; _Atomic uint32_t tid; uint32_t *parent_tid, *child_tid; };
+struct start { struct thread *t; uint64_t tp; _Atomic uint32_t tid; uint32_t *parent_tid, *child_tid; const struct traced *traced; uint64_t flags; };
 
 static void *thread_start(void *arg) {
     struct start *s = arg;
@@ -156,13 +166,16 @@ static void *thread_start(void *arg) {
     task_add(t->tid, getpid(), t->name);
     if (s->parent_tid) *s->parent_tid = (uint32_t)t->tid;
     if (s->child_tid) *s->child_tid = (uint32_t)t->tid;
+    if (s->traced) trace_new_thread(t, s->traced, s->flags);
     atomic_store(&s->tid, (uint32_t)t->tid);  // the parent frees s after this
     os_sync_wake_by_address_any(&s->tid, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+    if (t->traced) trace_begin(t, false);
     dce_enter(t);
 }
 
 #define CLONE_VM 0x100
 #define CLONE_THREAD 0x10000
+#define CLONE_FILES 0x400
 #define CLONE_SETTLS 0x80000
 #define CLONE_PARENT_SETTID 0x100000
 #define CLONE_CHILD_CLEARTID 0x200000
@@ -174,11 +187,16 @@ static void child_begin(struct thread *t, int parent, uint64_t a, uint64_t stack
     thread_only_me();
     signals_after_fork();
     binder_after_fork(t);
+    dirs_after_fork();
+    folders_after_fork();
+    timers_after_fork();
     files_after_fork();
+    own_files_settle(t);
     if (stack) t->r.sp = stack;
     if (a & CLONE_SETTLS) pthread_setspecific(KEY_TP, (void *)tp);
     if (a & CLONE_CHILD_SETTID) *child_tid = (uint32_t)pid_in(getpid());
     t->clear_tid = a & CLONE_CHILD_CLEARTID ? child_tid : NULL;
+    trace_forked(t, 0, a);
 }
 // The same for a child that was made by fork_clone()
 _Noreturn void fork_continue(struct thread *t, uint64_t own_tp, int parent, uint64_t a, uint64_t b, uint64_t d, uint64_t e) {
@@ -190,6 +208,7 @@ _Noreturn void fork_continue(struct thread *t, uint64_t own_tp, int parent, uint
     signals_after_clone();
     signals_thread_start(t);
     t->r.x[0] = 0;
+    if (t->traced) trace_begin(t, false);
     dce_enter(t);
 }
 
@@ -197,6 +216,8 @@ SYS(clone) {
     UNUSED;
     uint32_t *parent_tid = (uint32_t *)c, *child_tid = (uint32_t *)e;
     if (a & CLONE_THREAD) {
+        if (a & CLONE_PARENT_SETTID) atomic_fetch_add((_Atomic uint32_t *)parent_tid, 0);  // a bad address ends this call, not the new thread
+        if (a & CLONE_CHILD_SETTID) atomic_fetch_add((_Atomic uint32_t *)child_tid, 0);
         struct thread *n = thread_new();
         if (!n) return -12;
         n->r = t->r;
@@ -206,8 +227,9 @@ SYS(clone) {
         n->mask = t->mask;
         memcpy(n->name, t->name, sizeof n->name);
         if (a & CLONE_CHILD_CLEARTID) n->clear_tid = child_tid;
+        if (!(a & CLONE_FILES)) own_files_new(n);
         struct start s = {.t = n, .tp = a & CLONE_SETTLS ? d : (uint64_t)pthread_getspecific(KEY_TP),
-            .parent_tid = a & CLONE_PARENT_SETTID ? parent_tid : NULL, .child_tid = a & CLONE_CHILD_SETTID ? child_tid : NULL};
+            .traced = t->traced, .flags = a, .parent_tid = a & CLONE_PARENT_SETTID ? parent_tid : NULL, .child_tid = a & CLONE_CHILD_SETTID ? child_tid : NULL};
         pthread_attr_t at;
         pthread_attr_init(&at);
         pthread_attr_setstacksize(&at, 256 << 10);
@@ -217,16 +239,20 @@ SYS(clone) {
         pthread_attr_destroy(&at);
         if (r) { munmap(n, PAGE_UP(sizeof *n)); return -errno_to_linux(r); }
         while (!atomic_load(&s.tid)) os_sync_wait_on_address(&s.tid, 0, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+        if (t->traced) trace_thread_event(t, (int)s.tid, a);
         return s.tid;
     }
     // A new process. vfork-style sharing isn't needed for correctness, only for speed.
     if (a & 0x1000) return -22;  // CLONE_PIDFD
     int parent = getpid();
+    dirs_lock_all();
     mem_lock();
     pid_t pid = place ? fork_clone(t, a, b, d, e) : fork();
     mem_unlock();
+    dirs_unlock_all();
     if (pid < 0) return err(-1);
     if (pid) proc_forked(pid);
+    if (pid && t->traced) trace_forked(t, pid, a);
     if (pid == 0) {
         child_begin(t, parent, a, b, d, child_tid);
         return 0;
@@ -236,7 +262,7 @@ SYS(clone) {
 }
 
 SYS(exit) { UNUSED; thread_exit(t, (int)a & 0xff); }
-SYS(exit_group) { UNUSED; _exit((int)a & 0xff); }
+SYS(exit_group) { UNUSED; trace_thread_ends(t, (int)a & 0xff, true); trace_process_ends(((uint32_t)a & 0xff) << 8); _exit((int)a & 0xff); }
 SYS(set_tid_address) { UNUSED; t->clear_tid = (uint32_t *)a; return t->tid; }
 SYS(gettid) { UNUSED; return t->tid; }
 SYS(getpid) { UNUSED; return pid_in(getpid()); }
@@ -303,15 +329,21 @@ SYS(getrusage) {
 }
 SYS(wait4) {
     UNUSED;
+    t->waiting = true;   // before it looks: from now on, a child that is traced can interrupt it
+    long r = trace_any() ? trace_wait(t, (int)a, (int *)b, (int)c, (void *)d) : wait_child(t, (int)a, (int *)b, (int)c, (void *)d);
+    t->waiting = false;
+    return r;
+}
+long wait_child(struct thread *t, int a, int *b, int c, void *d) {
     int st = 0;
     struct rusage u;
-    pid_t p = wait4((int)a < -1 ? -pid_out(-(int)a) : pid_out((int)a), &st, (c & 1 ? WNOHANG : 0) | (c & 2 ? WUNTRACED : 0) | (c & 8 ? WCONTINUED : 0), &u);
+    pid_t p = wait4(a < -1 ? -pid_out(-a) : pid_out(a), &st, (c & 1 ? WNOHANG : 0) | (c & 2 ? WUNTRACED : 0) | (c & 8 ? WCONTINUED : 0), &u);
     if (p <= 0) return err(p);
     if (WIFCONTINUED(st)) st = 0xffff;
     else if (WIFSTOPPED(st)) st = sig_to_linux(WSTOPSIG(st)) << 8 | 0x7f;
     else if (WIFSIGNALED(st)) st = sig_to_linux(WTERMSIG(st)) | (st & 0x80);
-    if (b) *(int *)b = st;
-    rusage_out(&u, (uint64_t *)d);
+    if (b) *b = st;
+    rusage_out(&u, d);
     if ((st & 0x7f) != 0x7f) proc_gone(p);
     return p;
 }
@@ -430,13 +462,6 @@ SYS(sched_get_priority_max) { UNUSED; return a == 1 || a == 2 ? 99 : 0; }
 SYS(sched_get_priority_min) { UNUSED; return a == 1 || a == 2 ? 1 : 0; }
 SYS(getcpu) { UNUSED; if (a) *(uint32_t *)a = 0; if (b) *(uint32_t *)b = 0; return 0; }
 SYS(syslog) { UNUSED; return a == 10 ? 1 << 16 : 0; }  // the kernel's log is empty
-// "Trace me" succeeds once, and nothing follows from it: that's how programs find out if a debugger is there already.
-SYS(ptrace) {
-    UNUSED;
-    if (a || me->tracer) return -1;
-    me->tracer = me->parent;
-    return 0;
-}
 SYS(getitimer) {
     UNUSED;
     struct itimerval v;
@@ -483,13 +508,23 @@ SYS(gettimeofday) {
     if (a) { ((int64_t *)a)[0] = ts.tv_sec; ((int64_t *)a)[1] = ts.tv_nsec / 1000; }
     return 0;
 }
+// When a wait of `ns` from now ends. A debugger's stops interrupt it, and it goes on afterwards, but not from the beginning.
+int64_t wait_until(struct thread *t, int64_t ns) {
+    if (!t->until) t->until = (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ns;
+    return t->until;
+}
+static int64_t ns_of(const struct timespec *ts) { return (ts->tv_sec > 4000000000 ? 4000000000 : ts->tv_sec) * 1000000000 + ts->tv_nsec; }
 static long sleep_for(struct thread *t, struct timespec left, struct timespec *rest) {
-    while (nanosleep(&left, &left) < 0) {
+    if (left.tv_sec < 0 || left.tv_nsec < 0 || left.tv_nsec > 999999999) return -22;
+    for (int64_t end = wait_until(t, ns_of(&left)), ns;;) {
+        ns = end - (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (ns <= 0) return 0;
+        left = (struct timespec){ns / 1000000000, ns % 1000000000};
+        if (!nanosleep(&left, &left)) return 0;
         if (errno == EINTR && !signals_waiting(t)) continue;
         if (rest) *rest = left;
         return err(-1);
     }
-    return 0;
 }
 SYS(nanosleep) { UNUSED; return sleep_for(t, *(struct timespec *)a, (void *)b); }
 SYS(clock_nanosleep) {
@@ -537,8 +572,9 @@ SYS(futex) {
         if (atomic_load(p) != val) return -11;
         int r;
         if (ts) {
-            int64_t ns = (ts->tv_sec > 4000000000 ? 4000000000 : ts->tv_sec) * 1000000000 + ts->tv_nsec;
-            if (op == 9) ns -= (int64_t)clock_gettime_nsec_np(b & 256 ? CLOCK_REALTIME : CLOCK_UPTIME_RAW);
+            int64_t ns = op == 9 ? ns_of(ts) : wait_until(t, ns_of(ts));
+            ns -= (int64_t)clock_gettime_nsec_np(op == 9 && b & 256 ? CLOCK_REALTIME : CLOCK_UPTIME_RAW);
+            t->no_restart = true;
             if (ns <= 0) return -110;
             r = os_sync_wait_on_address_with_timeout(p, val, 4, (uint32_t)shared, OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)ns);
         } else {
@@ -608,7 +644,7 @@ const char *syscall_name(unsigned nr) { return nr < sizeof names / sizeof *names
     X(135, rt_sigprocmask) X(136, rt_sigpending) X(137, rt_sigtimedwait) X(139, rt_sigreturn) X(141, getpriority) X(154, setpgid) X(155, getpgid) X(156, getsid) X(157, setsid) \
     X(160, uname) X(163, getrlimit) X(164, setrlimit) X(165, getrusage) X(166, umask) X(167, prctl) X(169, gettimeofday) X(172, getpid) X(173, getppid) X(178, gettid) \
     X(179, sysinfo) X(214, brk) X(215, munmap) X(216, mremap) X(220, clone) X(221, execve) X(222, mmap) X(226, mprotect) X(227, msync) \
-    X(233, madvise) X(138, rt_sigqueueinfo) X(240, rt_tgsigqueueinfo) R(260, wait4) X(261, prlimit64) X(270, process_vm_readv) X(276, renameat2) X(278, getrandom) X(279, memfd_create) X(283, membarrier) R(32, flock) X(285, copy_file_range) \
+    X(233, madvise) X(138, rt_sigqueueinfo) X(240, rt_tgsigqueueinfo) R(260, wait4) X(261, prlimit64) X(270, process_vm_readv) X(271, process_vm_writev) X(276, renameat2) X(278, getrandom) X(279, memfd_create) X(283, membarrier) R(32, flock) X(285, copy_file_range) \
     X(5, setxattr) X(6, lsetxattr) X(7, fsetxattr) X(8, getxattr) X(9, lgetxattr) X(10, fgetxattr) X(11, listxattr) X(12, llistxattr) X(13, flistxattr) X(14, removexattr) \
     X(15, lremovexattr) X(16, fremovexattr) X(26, inotify_init1) X(27, inotify_add_watch) X(28, inotify_rm_watch) X(33, mknodat) X(39, umount2) X(40, mount) X(41, pivot_root) \
     X(47, fallocate) X(51, chroot) X(54, fchownat) X(55, fchown) X(69, preadv) X(70, pwritev) X(74, signalfd4) R(76, splice) X(81, sync) X(267, sync) X(90, capget) X(91, capset) \
@@ -643,27 +679,36 @@ void dce_syscall(struct thread *t) {
     uint64_t *x = t->r.x, first = x[0];
     unsigned nr = (unsigned)x[8];
     bool known = nr < sizeof table / sizeof *table && table[nr].fn;
+    if (t->traced && trace_before_call(t)) return;
+    if (t->resumes != t->r.sp) t->until = 0;
+    t->resumes = 0;
     if (me->trace) trace(t, nr, x);
     if (!known) {
         static _Atomic uint8_t said[512];
         if (nr >= 512 || !atomic_exchange(&said[nr], 1)) note("system call %u (%s) isn't supported yet", nr, syscall_name(nr));
         x[0] = (uint64_t)-38l;
+        if (trace_after_call(t, -38, first, -1)) return;
         signals_deliver(t, (long *)&x[0], first, false);
         return;
     }
     long ret;
     t->no_restart = false;
     do {
-        ret = table[nr].fn(t, x[0], x[1], x[2], x[3], x[4], x[5]);
-        if (ret == -14 && mixed_writable()) ret = table[nr].fn(t, x[0], x[1], x[2], x[3], x[4], x[5]);
+        for (int again = 0; again < 2; again++) {
+            ret = t->own ? own_files_call(t, nr, x, table[nr].fn) : table[nr].fn(t, x[0], x[1], x[2], x[3], x[4], x[5]);
+            if (ret != -14 || again || !mixed_writable()) break;
+        }
+        if (t->traced && signals_waiting(t)) break;
         if (signals_waiting(t)) { signals_deliver(t, &ret, first, table[nr].restart && !t->no_restart); break; }
     } while (ret == -4 && table[nr].restart);  // woken by a signal Android never sees
     x[0] = (uint64_t)ret;
     if (me->trace) note("[%d]   %s = %ld%s", t->tid, syscall_name(nr), ret, ret < 0 && ret > -200 ? " (error)" : "");
+    if (t->traced || t->svc_at) trace_after_call(t, ret, first, table[nr].restart && !t->no_restart);
 }
 
 void dce_check_signals(struct thread *t) {
     long ret = (long)t->r.x[0];
+    if ((t->traced || t->svc_at) && trace_after_call(t, ret, 0, -2)) return;
     if (t->pending) signals_deliver(t, &ret, t->r.x[0], false);
     t->r.x[0] = (uint64_t)ret;
 }
@@ -688,5 +733,6 @@ _Noreturn void thread_first(const struct regs *r) {
     strlcpy(me->name, t->name, sizeof me->name);
     for (int i = 0; i < MAX_THREADS; i++) if (world->tasks[i].tid && world->tasks[i].pid == getpid()) world->tasks[i].tid = 0;  // before execve
     task_add(t->tid, getpid(), t->name);
+    trace_begin(t, true);
     dce_enter(t);
 }

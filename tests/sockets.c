@@ -140,7 +140,8 @@ static void names(void) {
     fflush(stdout);
     pid_t pid = fork();
     if (!pid) {
-        setgid(2000); setuid(1234);
+        gid_t groups[] = {3003, 9997, 20149};
+        setgroups(3, groups); setgid(2000); setuid(1234);
         int s = socket(AF_UNIX, SOCK_STREAM, 0);
         n = un(&u, "@dce/test one");
         if (connect(s, (void *)&u, n)) _exit(2);
@@ -158,6 +159,11 @@ static void names(void) {
     n = sizeof c;
     OK("SO_PEERCRED", getsockopt(s, SOL_SOCKET, SO_PEERCRED, &c, &n) == 0 && c.pid == pid);
     printf("   uid %d gid %d\n", c.uid, c.gid);
+    gid_t groups[8] = {0};
+    n = 4;
+    OK("SO_PEERGROUPS: too little room", getsockopt(s, SOL_SOCKET, 59, groups, &n) == -1 && errno == ERANGE && n == 12);
+    n = sizeof groups;
+    OK("SO_PEERGROUPS", !getsockopt(s, SOL_SOCKET, 59, groups, &n) && n == 12 && groups[0] == 3003 && groups[1] == 9997 && groups[2] == 20149);
     write(s, "x", 1);
     int st;
     waitpid(pid, &st, 0);
@@ -378,6 +384,12 @@ static void signals(void) {
     kill(getpid(), SIGTERM);
     OK("signalfd: kill", waits(fd, 1000) == POLLIN && read(fd, &i, sizeof i) == sizeof i && i.ssi_signo == SIGTERM && i.ssi_pid == (uint32_t)getpid());
     close(fd); close(e);
+    fd = signalfd(-1, &m, SFD_CLOEXEC);  // this one waits for data, but whoever sends must never wait for room
+    for (int n = 0; n < 200; n++) kill(getpid(), SIGTERM);
+    OK("signalfd: many of a kind are one", waits(fd, 1000) == POLLIN && read(fd, &i, sizeof i) == sizeof i && i.ssi_signo == SIGTERM && waits(fd, 0) == 0);
+    kill(getpid(), SIGTERM);
+    OK("signalfd: and the next one comes", waits(fd, 1000) == POLLIN && read(fd, &i, sizeof i) == sizeof i && waits(fd, 0) == 0);
+    close(fd);
     sigprocmask(SIG_UNBLOCK, &m, NULL);
     siginfo_t si = {0};
     if (!(pid = fork())) _exit(4);

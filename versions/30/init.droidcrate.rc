@@ -26,7 +26,7 @@ on post-fs-data
     copy /dev/droidcrate/ipconfig.txt /data/misc/ethernet/ipconfig.txt
     chown system system /data/misc/ethernet/ipconfig.txt
 
-service vendor.audio-hal /vendor/bin/hw/droidcrate-audio
+service vendor.audio-hal /vendor/bin/hw/droidcrate-hal default android.hardware.audio@6.0::IDevicesFactory android.hardware.audio.effect@6.0::IEffectsFactory
     class hal
     user audioserver
     group audio camera drmrpc inet media mediadrm net_bt net_bt_admin net_bw_acct wakelock context_hub

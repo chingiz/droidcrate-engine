@@ -2,6 +2,7 @@ a library: loaded                                    ok
 a library: svc #0                                    ok
 a library: svc #0x1337                               ok
 getpid                                               ok
+a second copy of the return address                  ok
 svc with another number                              ok
 an error comes back as -errno                        ok
 an unknown call                                      ok
@@ -22,6 +23,7 @@ mapped writable and executable                       ok
   exchanges it                                       ok
   not if it's another                                ok
   the other way round                                ok
+  from another page, with a call to this one before  ok
   four threads at once                               ok
 one view to write, one to run                        ok
   works                                              ok

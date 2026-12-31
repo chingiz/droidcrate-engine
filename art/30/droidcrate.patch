@@ -653,6 +653,19 @@ index 4bcb915..8a3bd8f 100644
    return intp & 0xFFFFFFFFU;
  }
  
+diff --git a/art/libdexfile/dex/dex_file.h b/art/libdexfile/dex/dex_file.h
+index ca95e0e..3daadd9 100644
+--- a/art/libdexfile/dex/dex_file.h
++++ b/art/libdexfile/dex/dex_file.h
+@@ -479,7 +479,7 @@ class DexFile {
+                              uint32_t signature_length) const;
+   const dex::ProtoId* FindProtoId(dex::TypeIndex return_type_idx,
+                                   const std::vector<dex::TypeIndex>& signature_type_idxs) const {
+-    return FindProtoId(return_type_idx, &signature_type_idxs[0], signature_type_idxs.size());
++    return FindProtoId(return_type_idx, signature_type_idxs.data(), signature_type_idxs.size());
+   }
+ 
+   // Given a signature place the type ids into the given vector, returns true on success
 diff --git a/art/openjdkjvm/OpenjdkJvm.cc b/art/openjdkjvm/OpenjdkJvm.cc
 index 675a401..ba6864e 100644
 --- a/art/openjdkjvm/OpenjdkJvm.cc

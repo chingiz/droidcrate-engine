@@ -23,6 +23,41 @@ done
 echo "Android's runtime: installed"
 
 . "$version/install.sh"
+# The cameras of Android 7 to 12L. The driver is the same, and who loads it differs: Android 7's camera service itself, or a
+# service between them. Newer versions have another driver, see their install.sh.
+if (( API < 33 )); then
+  vendor=vendor etc=vendor/etc profiles=media_profiles_V1_0.xml
+  if (( API < 29 )); then vendor=system/vendor etc=system/etc profiles=media_profiles.xml; fi
+  put "$camera/camera.droidcrate.so" "$vendor/lib64/hw/camera.droidcrate.so"
+  put "$camera/droidcrate_camera_features.xml" "$etc/permissions/droidcrate_camera_features.xml"
+  put "$camera/media_profiles_V1_0.xml" "$etc/$profiles"
+  if (( API >= 29 )); then
+    rc=droidcrate_camera_hidl.rc; (( API != 30 )) || rc=droidcrate_camera_hidl_30.rc
+    put "$camera/$rc" vendor/etc/init/droidcrate_camera.rc
+  fi
+  overlay=product/overlay    # Android's camera app: picture at the top, buttons above Android's own (see phone/build.sh)
+  if (( API == 29 )); then overlay=system/product/overlay; fi
+  if (( API < 29 )); then put "$phone/droidcrate-camera-app.apk" system/vendor/overlay/droidcrate-camera-app.apk
+  else put "$phone/droidcrate-camera-app.apk" "$overlay/DroidcrateCameraApp/droidcrate-camera-app.apk"; fi
+  if (( API >= 30 )); then put "$camera/droidcrate_camera_hidl.xml" vendor/etc/vintf/manifest/droidcrate_camera.xml
+  elif (( API == 29 )) && ! grep -q "camera.provider" vendor/manifest.xml; then    # Android 10 has all in one file
+    { sed '/^<\/manifest>/d' vendor/manifest.xml; sed -e 1d "$camera/droidcrate_camera_hidl.xml"; } > vendor/manifest.new
+    mv vendor/manifest.new vendor/manifest.xml
+  fi
+fi
+# Bluetooth, from Android 12 on: Google's driver is in all of these images, and src/bluetooth.c plays the chip. Off by
+# default. Older versions do without, and nothing of theirs minds.
+if (( API >= 31 )); then
+  kind=aidl; if (( API < 34 )); then kind=hidl; fi
+  put "$phone/droidcrate_bluetooth_$kind.rc" vendor/etc/init/droidcrate_bluetooth.rc
+  put "$phone/droidcrate_bluetooth_$kind.xml" vendor/etc/vintf/manifest/droidcrate_bluetooth.xml
+  put "$phone/droidcrate_bluetooth.xml" vendor/etc/permissions/droidcrate_bluetooth.xml
+  put "$phone/droidcrate-bluetooth.apk" product/overlay/DroidcrateBluetooth/droidcrate-bluetooth.apk
+fi
+# The wallpaper of a new device, and of one whose owner hasn't chosen another
+put "$phone/droidcrate-wallpaper.jpg" system/media/droidcrate-wallpaper.jpg
+if (( API < 29 )); then sips -z 2400 1080 system/media/droidcrate-wallpaper.jpg >/dev/null; fi    # Android 7 never makes one smaller
+grep -q "^ro.config.wallpaper=" system/build.prop || echo "ro.config.wallpaper=/system/media/droidcrate-wallpaper.jpg" >> system/build.prop
 echo "drivers and settings: installed"
 
 # Android Studio shows "MANUFACTURER MODEL"

@@ -6,4 +6,4 @@ SHA256=c6194eb8ace128b174ea86b5fbc0c78204147123b3b5ce6d0e3d615a06ad31d1
 DOWNLOAD="811 MB" DISK="2 GB"
 LIKE=35    # what to take out and to put in is described in that version's folder
 ART=art/36/prebuilt ART_BUILD=build/art-36/out    # the runtime for it: in the repository, or one's own build
-HAS="camera"    # what not all versions have
+HAS="camera google 16k"    # what not all versions have

@@ -1,0 +1,6 @@
+# Android 11's image has no such service, so this is ours (drivers/hal-service.cpp). It loads camera.droidcrate.so
+service vendor.droidcrate-camera /vendor/bin/hw/droidcrate-hal legacy/0 android.hardware.camera.provider@2.4::ICameraProvider
+    class hal
+    user cameraserver
+    group cameraserver audio camera input drmrpc
+    seclabel u:r:hal_camera_default:s0

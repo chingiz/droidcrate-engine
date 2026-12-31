@@ -2,7 +2,7 @@
 # Development only: run programs and shell commands in the engine, without starting Android, and compare what they say
 # with what Android 15 said on real Linux (tests/expected, recorded on kernel 6.8; names and checksums of files are those
 # of Google's image).
-#   scripts/test.sh [PART...]       PART: commands guest binder sockets own tail x18 (default: all)
+#   scripts/test.sh [PART...]       PART: commands guest binder sockets own tail pages trace x18 (default: all)
 # ENGINE=build/droidcrate-engine-old tests the one for Android 7 to 9.
 # All but "commands" need the Android NDK, to compile the programs in tests/.
 set -uo pipefail
@@ -39,7 +39,17 @@ own() {   # programs and libraries that make their own system calls
 }
 tail_() {   # the end of a library's code in one page with its data
   cc tail tail.c tests/tail.S -Wl,-z,max-page-size=4096 && cc tail.so tail.c tests/tail.S -DLIB -shared -fPIC -Wl,-z,max-page-size=4096 \
-    && engine 30 $T/test-tail $T/test-tail.so > "$out/tail.txt" 2>&1; check tail
+    && engine 30 $T/test-tail $T/test-tail.so > "$out/tail.txt" 2>&1; check tail || return 1
+  # The same if the engine can't store its rewritten code
+  HOME=/nowhere engine 30 $T/test-tail $T/test-tail.so 2>&1 | diff "$out/tail.txt" - || { echo "FAIL  tail, without a folder for its code"; return 1; }
+}
+pages() {   # the rules about pages are the same for both sizes. (Only newer versions than Android 7 to 9 can have 16 KB)
+  local kb sizes="4 16"; [[ "$ENGINE" != *-old ]] || sizes=4
+  cc pages pages.c || return 1
+  for kb in $sizes; do engine 20 --pages $kb $T/test-pages $kb > "$out/pages.txt" 2>&1; check pages || return 1; done
+}
+trace() {   # what debuggers do
+  cc trace trace.c tests/trace.S && engine 60 $T/test-trace > "$out/trace.txt"; check trace
 }
 x18() {   # only the engine for Android 7 to 9 keeps it
   [[ "$ENGINE" == *-old ]] || { echo "SKIP  x18"; return; }
@@ -48,7 +58,7 @@ x18() {   # only the engine for Android 7 to 9 keeps it
 
 make -s || exit 1
 mkdir -p "$out" "rootfs-35$T"
-[[ $# -gt 0 ]] || set -- commands guest binder sockets own tail x18
+[[ $# -gt 0 ]] || set -- commands guest binder sockets own tail pages trace x18
 one() { "${1/#tail/tail_}" > "$out/$1.log" 2>&1 || touch "$out/$1.failed"; rm -f "rootfs-35$T/test-$1"*; }
 rm -f "$out"/*.failed
 for part in "$@"; do one "$part" & done

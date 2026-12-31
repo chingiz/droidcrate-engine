@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
@@ -82,7 +83,17 @@ static uint64_t mix(uint64_t n) {  // many live registers, so a bad restore show
     for (uint64_t i = 0; i < n; i++) { a += b ^ i; b = b * 3 + c; c ^= d >> 3; d += e * 5; e = (e << 7) | (e >> 57); f += a & g; g ^= h + i; h += f; x = x * 1.0000001 + y; y = y * 0.9999999 + z; z = z + 1e-9; }
     return a ^ b ^ c ^ d ^ e ^ f ^ g ^ h ^ (uint64_t)(x * 1000) ^ (uint64_t)(y * 1000) ^ (uint64_t)(z * 1000);
 }
-static void *poke(void *main) { while (spinning) { pthread_kill(*(pthread_t *)main, SIGUSR1); usleep(50); } return NULL; }
+static int poke_with = SIGUSR1;
+static void *poke(void *main) { while (spinning) { pthread_kill(*(pthread_t *)main, poke_with); usleep(50); } return NULL; }
+
+// A page that opens when somebody writes to it: does the handler get to know the right place, whatever else arrives?
+static char *closed;
+static volatile uint64_t expected;
+static volatile int wrong;
+static void on_closed(int sig, siginfo_t *i, void *u) {
+    if ((uint64_t)i->si_addr != expected) wrong++;
+    mprotect(closed, 65536, PROT_READ | PROT_WRITE);
+}
 
 static void signals(void) {
     struct sigaction s = {.sa_handler = hit}, i = {.sa_sigaction = on_info, .sa_flags = SA_SIGINFO}, old;
@@ -122,6 +133,22 @@ static void signals(void) {
     last = 0;
     if (!sigsetjmp(jump, 1)) ro[5] = 1;
     ok("a write to read-only memory is SIGSEGV", last == SIGSEGV && fault_at == (uint64_t)ro + 5);
+    f.sa_sigaction = on_closed;
+    sigaction(SIGSEGV, &f, NULL);
+    closed = ro;
+    sigaction(SIGHUP, &s, NULL);
+    poke_with = SIGHUP;                    // macOS gives this one before that of a fault, if both are there
+    spinning = 1; hits = 0;
+    pthread_t more[2];
+    for (int k = 0; k < 2; k++) pthread_create(&more[k], NULL, poke, &me);
+    for (int k = 0; k < 20000; k++) {
+        mprotect(ro, 65536, PROT_READ);
+        expected = (uint64_t)ro + (uint64_t)k * 13 % 65536;
+        *(volatile char *)expected = 1;
+    }
+    spinning = 0;
+    for (int k = 0; k < 2; k++) pthread_join(more[k], NULL);
+    ok("the place of a fault survives it, too", !wrong && hits > 100);
     f.sa_sigaction = on_skip;
     sigaction(SIGSEGV, &f, NULL);
     register uint64_t x0 __asm__("x0") = 0;
@@ -534,6 +561,135 @@ static void users(const char *dir) {
     rmdir(race_dir);
 }
 
+// ---- what Android's crash reports need
+static int private_ok, private_tid = 1, kept;
+static char private_stack[64 << 10] __attribute__((aligned(16)));
+static int private_files(void *a) {   // a thread that doesn't share the descriptors of the others
+    (void)a;
+    int good = 1, p[2], st = 0;
+    for (int i = 0; i < 1024; i++) syscall(__NR_close, i);
+    good &= open("/dev/null", O_RDWR) == 0 && dup2(0, 1) == 1 && dup2(0, 2) == 2;
+    good &= !pipe(p) && p[0] == 3 && p[1] == 4 && fcntl(kept, F_GETFD) == -1;
+    int pid = (int)syscall(__NR_clone, SIGCHLD, 0, 0, 0, 0);
+    if (!pid) {
+        dup2(p[1], 1);
+        syscall(__NR_close, 3); syscall(__NR_close, 4);
+        execl("/system/bin/toybox", "echo", "hi", NULL);
+        _exit(1);
+    }
+    syscall(__NR_close, 4);
+    char b[8] = "";
+    good &= read(3, b, sizeof b) == 3 && !strcmp(b, "hi\n") && read(3, b, 1) == 0;
+    good &= waitpid(pid, &st, 0) == pid && st == 0;
+    private_ok = good;
+    return 0;
+}
+static void reports(const char *dir) {
+    int p[2];
+    char b[4] = "";
+    if (pipe(p)) return;
+    kept = p[1];
+    clone(private_files, private_stack + sizeof private_stack, CLONE_THREAD | CLONE_SIGHAND | CLONE_VM | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID, NULL, NULL, NULL, &private_tid);
+    for (int i = 0; i < 2000 && __atomic_load_n(&private_tid, __ATOMIC_SEQ_CST); i++) usleep(1000);
+    ok("a thread with its own descriptors", private_ok);
+    ok("which leaves those of the others alone", write(p[1], "abc", 3) == 3 && read(p[0], b, 3) == 3 && !strcmp(b, "abc"));
+    close(p[0]); close(p[1]);
+    char path[256], link_[64];
+    struct stat s;
+    int fd = open(dir, O_TMPFILE | O_WRONLY, 0640);
+    ok("a file without a name", fd >= 0 && write(fd, "report", 6) == 6 && !fstat(fd, &s) && s.st_nlink == 0 && s.st_size == 6);
+    snprintf(path, sizeof path, "%s/test-report", dir);
+    unlink(path);
+    snprintf(link_, sizeof link_, "/proc/self/fd/%d", fd);
+    ok("gets one", !linkat(AT_FDCWD, link_, AT_FDCWD, path, AT_SYMLINK_FOLLOW) && !stat(path, &s) && s.st_size == 6 && s.st_nlink == 1 && (s.st_mode & 0777) == 0640);
+    close(fd); unlink(path);
+}
+
+// ---- children of a process whose other threads are busy: what those hold must not stop a child
+
+static atomic_int busy_end;
+static void *busy(void *dir) {  // bionic's own calls would take locks of its own along
+    static __thread char b[2048];
+    while (!busy_end) {
+        int fd = (int)syscall(SYS_openat, AT_FDCWD, dir, O_RDONLY | O_DIRECTORY, 0);
+        syscall(SYS_getdents64, fd, b, sizeof b);
+        syscall(SYS_close, fd);
+        syscall(SYS_close_range, 900, 1000, 0);
+    }
+    return NULL;
+}
+static void children(char *dir) {
+    pthread_t h[4];
+    for (int i = 0; i < 4; i++) pthread_create(&h[i], NULL, busy, i & 1 ? dir : "/proc/self/fd");
+    int ended = 0;
+    for (int i = 0; i < 300; i++) {
+        pid_t pid = (pid_t)syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+        if (!pid) {
+            char b[512];
+            int fd = (int)syscall(SYS_openat, AT_FDCWD, "/proc/self/fd", O_RDONLY | O_DIRECTORY, 0);
+            syscall(SYS_getdents64, fd, b, sizeof b);
+            for (int f = 3; f < 20; f++) syscall(SYS_close, f);
+            syscall(SYS_close_range, 20, 1000, 0);
+            syscall(SYS_exit_group, 0);
+        }
+        int r = 0;
+        for (int w = 0; w < 1500 && !(r = waitpid(pid, NULL, WNOHANG)); w++) usleep(w < 100 ? 200 : 1000);
+        if (r != pid) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); break; }
+        ended++;
+    }
+    busy_end = 1;
+    for (int i = 0; i < 4; i++) pthread_join(h[i], NULL);
+    ok("children of a busy process", ended == 300);
+}
+// A child that is killed in its first moments, by an ordinary user, who may only do that to programs of their own
+static void newborn(void) {
+    pid_t pid = fork();
+    if (!pid) {
+        alarm(20);
+        if (setresgid(2000, 2000, 2000) || setresuid(2000, 2000, 2000)) _exit(2);
+        for (int i = 0; i < 300; i++) {
+            pid_t kid = (pid_t)syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+            if (!kid) for (;;) pause();
+            int k = kill(kid, SIGKILL), s = 0;
+            if (k || waitpid(kid, &s, 0) != kid || !WIFSIGNALED(s)) _exit(1);
+        }
+        _exit(0);
+    }
+    int s = 1;
+    waitpid(pid, &s, 0);
+    ok("kill a child at once", s == 0);
+}
+// A signal in the last moment of a system call: its handler has to run at once, not only at the next call
+static _Atomic int last_came, last_go, last_sent;
+static int last_tid;
+static void on_last(int s) { last_came += s == SIGUSR1; }
+static void *last_send(void *a) {
+    for (int i = 1; i <= 150000; i++) {
+        while (last_go != i) {}
+        for (volatile int k = 0; k < i * 7 % 900; k++) {}
+        syscall(SYS_tgkill, getpid(), last_tid, SIGUSR1);
+        last_sent = i;
+    }
+    return a;
+}
+static void last_moment(void) {
+    pthread_t t;
+    int late = 0;
+    last_tid = gettid();
+    signal(SIGUSR1, on_last);
+    pthread_create(&t, NULL, last_send, NULL);
+    for (int i = 1; i <= 150000; i++) {
+        last_go = i;
+        for (int k = 0; k < 12; k++) syscall(SYS_getppid);
+        while (last_sent != i) {}
+        for (long spins = 0; last_came != i; spins++) if (spins == 400000) { late++; while (last_came != i) syscall(SYS_getppid); }
+    }
+    pthread_join(t, NULL);
+    signal(SIGUSR1, SIG_DFL);
+    if (late) printf("%d signals came late\n", late);
+    ok("a signal in the last moment of a system call", !late);
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && !strcmp(argv[1], "child")) return !strcmp(argv[2], "a b") && !*argv[3] && getenv("DCE_TEST") ? 9 : 8;
     setenv("DCE_TEST", "1", 1);
@@ -545,6 +701,10 @@ int main(int argc, char **argv) {
     runtime(argc > 1 ? argv[1] : "/data/local/tmp");
     events(argc > 1 ? argv[1] : "/data/local/tmp");
     users(argc > 1 ? argv[1] : "/data/local/tmp");
+    reports(argc > 1 ? argv[1] : "/data/local/tmp");
+    children(argc > 1 ? argv[1] : "/data/local/tmp");
+    newborn();
+    last_moment();
     void *z = dlopen("libz.so", RTLD_NOW);
     const char *(*v)(void) = z ? (const char *(*)(void))dlsym(z, "zlibVersion") : NULL;
     ok("load a library at run time", v && strlen(v()) > 2);

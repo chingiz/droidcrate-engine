@@ -1,0 +1,6 @@
+# Android 10, 12 and 12L: Google's service, which loads camera.droidcrate.so
+service vendor.droidcrate-camera /vendor/bin/hw/android.hardware.camera.provider@2.4-service_64
+    class hal
+    user cameraserver
+    group cameraserver audio camera input drmrpc
+    seclabel u:r:hal_camera_default:s0

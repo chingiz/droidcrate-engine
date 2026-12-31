@@ -5,3 +5,4 @@ IMAGE=arm64-v8a-29_r08.zip SIZE=498049256
 SHA256=7fd1610e16a69ac2e202278e82077de134ce404fe099d872019f69f3a340acdd
 DOWNLOAD="498 MB" DISK="2 GB"
 ART=art/29/prebuilt ART_BUILD=build/art-29/out    # the runtime for it: in the repository, or one's own build
+HAS="camera google"    # what not all versions have

@@ -3,6 +3,7 @@ package io.github.chingiz.droidcrate;
 import android.content.pm.PackageInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
+import android.os.Build;
 import android.util.Base64;
 import android.util.Log;
 import java.io.ByteArrayInputStream;
@@ -15,7 +16,7 @@ import java.util.List;
  * only if microG's own key signed them, and only Google's one certificate. Installing and updating still go by the
  * real signature.
  *
- * Android's PackageInfoUtils.generate() calls this, see Patch.java.
+ * Android's package manager calls this for all that it says about a package, see Patch.java.
  */
 public final class GoogleSignature {
     /** CN=Android, O=Google Inc.: what Google Play services are signed with (from microG's manifest, "fake-signature"). */
@@ -60,15 +61,25 @@ public final class GoogleSignature {
     public static PackageInfo show(PackageInfo info) {
         if (info == null || !("com.google.android.gms".equals(info.packageName) || "com.android.vending".equals(info.packageName))) return info;
         if (isMicrog(info.signatures)) info.signatures = new Signature[] {GOOGLE};
-        if (info.signingInfo != null && isMicrog(info.signingInfo.getApkContentsSigners())) {
+        if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null && isMicrog(info.signingInfo.getApkContentsSigners())) {
             try {
-                var key = CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(GOOGLE.toByteArray())).getPublicKey();
-                info.signingInfo = new SigningInfo(SigningInfo.VERSION_SIGNING_BLOCK_V3, List.of(GOOGLE), List.of(key), null);
+                info.signingInfo = google();
             } catch (Exception e) {
-                Log.e("droidcrate", "can't read Google's certificate", e);
+                Log.e("droidcrate", "can't say that Google signed it", e);
             }
         }
         return info;
+    }
+
+    private static SigningInfo google() throws Exception {
+        if (Build.VERSION.SDK_INT >= 35) {
+            var key = CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(GOOGLE.toByteArray())).getPublicKey();
+            return new SigningInfo(SigningInfo.VERSION_SIGNING_BLOCK_V3, List.of(GOOGLE), List.of(key), null);
+        }
+        // Older versions have no public way to make one
+        Class<?> details = Class.forName(Build.VERSION.SDK_INT >= 33 ? "android.content.pm.SigningDetails" : "android.content.pm.PackageParser$SigningDetails");
+        Object ofGoogle = details.getConstructor(Signature[].class, int.class).newInstance(new Signature[] {GOOGLE}, 3);
+        return SigningInfo.class.getConstructor(details).newInstance(ofGoogle);
     }
 
     private GoogleSignature() {}

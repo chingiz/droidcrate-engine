@@ -7,6 +7,7 @@
 #include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <poll.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,6 +71,7 @@ _Static_assert(offsetof(struct frame, uc) == 128 && offsetof(struct frame, uc.mc
 _Static_assert(offsetof(struct frame, uc.mc.fp) == 128 + 176 + 288, "frame");
 
 static uint64_t return_code;  // mov x8, #139 (rt_sigreturn); svc #0
+uint64_t signal_svc;          // svc #0, behind it: single steps use it (trace.c)
 
 static void push_frame(struct thread *t, struct regs *r, int sig, const struct linux_siginfo *info, uint64_t old_mask) {
     struct action act = actions[sig];
@@ -163,6 +165,7 @@ static void crash_report(struct thread *t, int sig, const ucontext_t *u, uint64_
 }
 
 static void end_with(int mac) {
+    trace_process_ends((uint32_t)sig_to_linux(mac));
     sigset_t s;
     signal(mac, SIG_DFL);
     raise(mac);
@@ -218,14 +221,69 @@ static void backtrace(struct thread *t, int sig, uint64_t pc, uint64_t lr, uint6
 
 // ---- signalfd: a FIFO that the signal handler writes to ------------------------------------------
 
-static struct { int fd; uint64_t mask; } signal_file[8];
+// Like Linux, it keeps one message per signal until somebody reads it. So the handler never has to wait for room:
+// nobody reads init's while it shuts Android down.
+static struct { int fd; uint64_t mask; _Atomic uint64_t unread; } signal_file[8];
 static void signal_file_write(int sig, const struct linux_siginfo *i) {
     struct { uint32_t signo; int32_t err, code; uint32_t pid, uid; int32_t fd; uint32_t tid, band, overrun, trap; int32_t status, value; uint64_t more[10]; } o = {
         .signo = (uint32_t)sig, .code = i->code, .pid = (uint32_t)i->from.pid, .uid = i->from.uid, .status = i->from.status};
     _Static_assert(sizeof o == 128, "signalfd_siginfo");
-    for (int k = 0; k < 8; k++) if (signal_file[k].mask & BIT(sig)) { write(signal_file[k].fd, &o, sizeof o); return; }
+    for (int k = 0; k < 8; k++) {
+        if (!(signal_file[k].mask & BIT(sig))) continue;
+        // If there is nothing in it after all, a child process has read it. (FIONREAD always says 0 for such a FIFO.)
+        if (!(atomic_fetch_or(&signal_file[k].unread, BIT(sig)) & BIT(sig)) || poll(&(struct pollfd){signal_file[k].fd, POLLIN, 0}, 1, 0) != 1)
+            write(signal_file[k].fd, &o, sizeof o);
+        return;
+    }
+}
+long signal_file_read(int fd, void *buf, uint64_t len) {
+    if (len < 128) return -22;
+    long r = err(read(fd, buf, len / 128 * 128));
+    for (long i = 0; i + 128 <= r; i += 128)
+        for (int k = 0; k < 8; k++) if (signal_file[k].mask && signal_file[k].fd == fd) atomic_fetch_and(&signal_file[k].unread, ~BIT(*(uint32_t *)((char *)buf + i)));
+    return r;
 }
 
+void signals_mask(struct thread *t) {
+    sigset_t s = mask_to_mac(t->mask);
+    pthread_sigmask(SIG_SETMASK, &s, NULL);
+}
+static bool ignored(int sig) { return actions[sig].handler == 1 || (!actions[sig].handler && (sig == L_SIGCHLD || (sig >= 18 && sig <= 23) || sig == 28)); }
+// For a traced thread: which signal is next, and what follows from it. True: its handler will run
+int signal_next(struct thread *t, struct linux_siginfo *i) {
+    for (int s = 1; t->pending && s <= 64; s++) {
+        if (!(t->pending & BIT(s)) || (t->mask & BIT(s) && s >= 32)) continue;
+        atomic_fetch_and(&t->pending, ~BIT(s));
+        if (actions[s].handler <= 1) continue;
+        *i = t->info[s];
+        i->signo = s;
+        return s;
+    }
+    return 0;
+}
+bool signal_act(struct thread *t, struct regs *r, int sig, const struct linux_siginfo *i, int call, bool crash) {
+    if (actions[sig].handler > 1 && !(crash && t->mask & BIT(sig))) {
+        if (call && !(call == 2 && actions[sig].flags & L_RESTART)) { r->pc += 4; r->x[0] = (uint64_t)-4l; }  // it doesn't start again
+        push_frame(t, r, sig, i, t->mask);
+        return true;
+    }
+    if (!crash && ignored(sig)) return false;
+    trace_process_ends((uint32_t)sig);
+    if (sig_to_mac(sig)) end_with(sig_to_mac(sig));
+    _exit(128 + sig);
+}
+static void traced_here(struct thread *t, ucontext_t *u, int sig, struct linux_siginfo *info) {
+    struct regs r;
+    regs_in(&r, u);
+    trace_run(t, &r, 0, sig, info);
+    regs_out(&r, u);
+    u->uc_sigmask = mask_to_mac(t->mask);
+}
+
+// 1: there is nothing at that address, 2: it may not be used like this. The first 4 GB, null included, are always empty.
+static int fault_code(int mac, const siginfo_t *si) {
+    return (mac == SIGBUS || mac == SIGSEGV) && (uint64_t)si->si_addr < 1ull << 32 ? 1 : mac == SIGBUS ? 2 : si->si_code;
+}
 static void on_signal(int mac, siginfo_t *si, void *uc) {
     ucontext_t *u = uc;
     struct thread *t = pthread_getspecific(KEY_THREAD);
@@ -239,14 +297,39 @@ static void on_signal(int mac, siginfo_t *si, void *uc) {
         errno = saved;
         return;
     }
-    if (mac == SIGTRAP && t && t->step && step_back(t, u)) { errno = saved; return; }
+    if (mac == KICK) trace_kicked(t, si->si_pid && si->si_pid != getpid());
+    if (mac == SIGTRAP && t && t->step && step_back(t, u)) {
+        if (!t->step && t->traced && (t->stepping || signals_waiting(t))) {
+            t->stepped = t->stepping;
+            t->stepping = false;
+            traced_here(t, u, 0, NULL);
+        }
+        errno = saved;
+        return;
+    }
+    bool step = t && t->stepping && !t->svc_at;
+    if (step && t->step && is_fault(mac)) { step_undo(t, u); pc = u->uc_mcontext->__ss.__pc; }
     // macOS describes a SIGSEGV that somebody sent like one from a bad pointer, so the sender leaves a note.
     bool sent = is_fault(mac) && me && me->sent & BIT(sig) && atomic_fetch_and(&me->sent, ~BIT(sig)) & BIT(sig);
     if (sent && !actions[sig].handler) end_with(mac);
-    if (!sent && (mac == SIGSEGV || mac == SIGBUS) && mixed_fault(t, u)) { errno = saved; return; }
+    // If another signal came in the same moment, macOS gives that one first, and by now it has forgotten where the fault was:
+    // this is what it knows of the last system call. So the instruction runs again, and if it fails again, we get to know why.
+    // (The same for the breakpoint at dce_full: by then we may be on our way back once more.)
+    bool lost = is_fault(mac) && u->uc_mcontext->__es.__esr >> 26 == 0x15;
+    if (!sent && (lost || ((mac == SIGSEGV || mac == SIGBUS) && mixed_fault(t, u)))) {
+        if (step && !t->step) {
+            struct regs r;
+            regs_in(&r, u);
+            trace_step_again(t, &r);
+            regs_out(&r, u);
+            u->uc_sigmask = mask_to_mac(t->mask);
+        }
+        errno = saved;
+        return;
+    }
     if (is_fault(mac) && !sent) {
         uint64_t addr = (uint64_t)si->si_addr;
-        if (t && t->in_host && (mac == SIGSEGV || mac == SIGBUS)) {
+        if (t && t->in_host && t->host_sp && (mac == SIGSEGV || mac == SIGBUS)) {
             if (opt.trace) crash_report(t, sig, u, addr);
             u->uc_mcontext->__ss.__x[19] = (uint64_t)t;
             u->uc_mcontext->__ss.__sp = t->host_sp;
@@ -255,6 +338,16 @@ static void on_signal(int mac, siginfo_t *si, void *uc) {
         }
         if (mac == SIGBUS) sig = 11;  // macOS says SIGBUS for a protection fault, Linux SIGSEGV
         if (opt.trace) crash_report(t, sig, u, addr);
+        if (t && t->traced && !t->in_host) {
+            struct linux_siginfo info;
+            info_out(&info, sig, si);
+            info.code = mac == SIGTRAP ? 1 : fault_code(mac, si);
+            if (mac == SIGTRAP || mac == SIGILL) info.addr = patch_original(pc);
+            t->stepping = false;
+            traced_here(t, u, sig, &info);
+            errno = saved;
+            return;
+        }
         if (!t || t->in_host || actions[sig].handler <= 1 || t->mask & BIT(sig)) {
             if (!opt.trace) crash_report(t, sig, u, addr);
             end_with(sig_to_mac(sig));
@@ -277,7 +370,7 @@ static void on_signal(int mac, siginfo_t *si, void *uc) {
         }
         struct linux_siginfo info;
         info_out(&info, sig, si);
-        info.code = mac == SIGBUS ? 2 : si->si_code;
+        info.code = fault_code(mac, si);
         struct regs r;
         regs_in(&r, u);
         push_frame(t, &r, sig, &info, t->mask);
@@ -306,6 +399,10 @@ static void on_signal(int mac, siginfo_t *si, void *uc) {
         u->uc_mcontext->__ss.__x[19] = (uint64_t)t;
         u->uc_mcontext->__ss.__sp = t->host_sp;
         u->uc_mcontext->__ss.__pc = (uint64_t)dce_recheck;
+    } else if (t->traced) {
+        // Not in the middle of what we made of an instruction. It is through with that in a moment, and whoever wants it to
+        // stop tries again.
+        if (!t->step && signals_waiting(t) && (!patch_in_stub(pc) || !trace_waiting(t))) traced_here(t, u, 0, NULL);
     } else {
         struct regs r;
         regs_in(&r, u);
@@ -322,6 +419,7 @@ static void on_signal(int mac, siginfo_t *si, void *uc) {
 
 // Did a signal arrive that Android will notice? Forgets the ignored ones, which never interrupt anything on Linux.
 bool signals_waiting(struct thread *t) {
+    if (t->traced && trace_waiting(t)) return true;
     for (int s = 1; t->pending && s <= 64; s++) {
         if (!(t->pending & BIT(s))) continue;
         if (actions[s].handler <= 1) atomic_fetch_and(&t->pending, ~BIT(s));
@@ -445,7 +543,9 @@ void signals_init(void) {
     if (code == MAP_FAILED) die("no memory for signal returns");
     code[0] = 0xd2801168;  // mov x8, #139
     code[1] = 0xd4000001;  // svc #0
-    if (patch_code((uint64_t)code, 8, 0, 0, 0, 0) < 0 || mprotect(code, PAGE, PROT_READ | PROT_EXEC)) die("can't set up signal returns");
+    code[2] = 0xd4000001;
+    signal_svc = (uint64_t)(code + 2);
+    if (patch_code((uint64_t)code, 12, 0, 0, 0, 0) < 0 || mprotect(code, PAGE, PROT_READ | PROT_EXEC)) die("can't set up signal returns");
     return_code = (uint64_t)code;
     for (int i = 1; i < 32; i++) {
         struct sigaction old;
@@ -507,6 +607,7 @@ SYS(rt_sigsuspend) {
     // The handler returns to the mask from before the call.
     long ret = -4;
     t->mask = old;
+    if (t->traced) { signals_mask(t); return ret; }  // the tracer first
     bool ran = signals_deliver(t, &ret, 0, false);
     if (!ran) { s = mask_to_mac(old); pthread_sigmask(SIG_SETMASK, &s, NULL); }
     return ret;
@@ -518,7 +619,7 @@ SYS(rt_sigtimedwait) {
     uint64_t want = *(uint64_t *)a;
     struct linux_siginfo *info = (void *)b;
     struct timespec *ts = (void *)c;
-    uint64_t end = ts ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)(ts->tv_sec * 1000000000 + ts->tv_nsec) : 0;
+    uint64_t end = ts ? (uint64_t)wait_until(t, ts->tv_sec * 1000000000 + ts->tv_nsec) : 0;
     sigset_t mac = mask_to_mac(want), kick, before, now;
     sigemptyset(&kick);
     sigaddset(&kick, KICK);
@@ -541,7 +642,7 @@ SYS(rt_sigtimedwait) {
                 continue;
             }
         }
-        if (sigwait(&mac, &got) || got == KICK) continue;
+        if (sigwait(&mac, &got) || got == KICK) { if (got == KICK) trace_kicked(t, true); continue; }
         r = sig_to_linux(got);
         if (info) *info = (struct linux_siginfo){.signo = (int)r, .from = {.pid = pid_in(getpid())}};
     }
@@ -563,11 +664,14 @@ SYS(sigaltstack) {
     return 0;
 }
 
+// What the receiver hears about the sender
+static struct linux_siginfo from_us(int sig, int code) { return (struct linux_siginfo){.signo = sig, .code = code, .from = {.pid = pid_in(getpid()), .uid = me->uid[0]}}; }
 static long signal_send(struct thread *to, int sig, int code) {
     int mac = sig_to_mac(sig);
     if (sig == 0) return 0;
+    struct linux_siginfo i = from_us(sig, code);
+    if (to->traced && trace_send(to->tid, &i)) return 0;
     if (mac && !is_fault(mac)) return -errno_to_linux(pthread_kill(to->host, mac));
-    struct linux_siginfo i = {.signo = sig, .code = code, .from = {.pid = pid_in(getpid()), .uid = me->uid[0]}};
     if (actions[sig].handler == 1) return 0;
     if (actions[sig].handler == 0) {
         if (mac) end_with(mac);
@@ -579,20 +683,25 @@ static long signal_send(struct thread *to, int sig, int code) {
 int raise_in(struct thread *t, int sig) { return (int)signal_send(t, sig, 0); }
 
 // Only Android's processes can be reached. The rest of the Mac isn't there.
-static long send_to(struct proc *p, int sig) {
+static long send_to(struct proc *p, int tid, int sig) {
     if (!p) return -3;
     if (me->uid[1] && me->uid[0] != p->uid[0] && me->uid[1] != p->uid[0] && !(me->caps >> 5 & 1)) return -1;
+    if (sig && trace_send(tid ? tid : pid_in(p->pid), &(struct linux_siginfo[]){from_us(sig, tid ? -6 : 0)}[0])) return 0;
     if (sig >= 32) return 0;
     int mac = sig_to_mac(sig);
     if (is_fault(mac)) atomic_fetch_or(&p->sent, BIT(sig));
-    return sig && !mac ? 0 : err(kill(p->pid, mac));
+    if (sig && !mac) return 0;
+    int pid = p->pid;
+    long r = err(kill(pid, mac));
+    if (sig == 9 && !r && pid != getpid()) trace_killed(pid);
+    return r;
 }
 SYS(tgkill) {
     UNUSED;
     if (c > 64) return -22;
     if (pid_out((int)a) != getpid()) {
         struct task *k = task_find((int)b);
-        return send_to(k || a == b ? proc_find(pid_out((int)a)) : NULL, (int)c);
+        return send_to(k || a == b ? proc_find(pid_out((int)a)) : NULL, (int)b, (int)c);
     }
     struct thread *to = thread_find((int)b);
     if (c == 6 && to == t && !(t->mask & BIT(6))) backtrace(t, 6, t->r.pc, t->r.x[30], t->r.x[29], 0);
@@ -607,6 +716,11 @@ SYS(rt_tgsigqueueinfo) {
     static bool told;
     if (c == 6 && to == t && !told) { told = true; backtrace(t, 6, t->r.pc, t->r.x[30], t->r.x[29], 0); }
     if (c == 11 && to == t) backtrace(t, 11, t->fault[0], t->fault[1], t->fault[2], t->fault[3]);
+    if (c && to->traced) {
+        struct linux_siginfo i = *(const struct linux_siginfo *)d;
+        i.signo = (int)c;
+        if (trace_send(to->tid, &i)) return 0;
+    }
     if (sig_to_mac((int)c)) return signal_send(to, (int)c, 0);
     if (actions[c].handler > 1) signals_queue(to, (int)c, (const struct linux_siginfo *)d);
     return 0;
@@ -615,7 +729,7 @@ SYS(tkill) {
     UNUSED;
     if (thread_find((int)a)) return sys_tgkill(t, (uint64_t)getpid(), a, b, 0, 0, 0);
     struct task *k = task_find((int)a);
-    return k ? send_to(proc_find(k->pid), (int)b) : -3;
+    return k ? send_to(proc_find(k->pid), (int)a, (int)b) : -3;
 }
 SYS(kill) {
     UNUSED;
@@ -625,7 +739,7 @@ SYS(kill) {
         if (pid_out(to) == getpid() && sig) return signal_send(t, sig, 0);
         struct proc *p = proc_find(pid_out(to));
         if (!p) { struct task *k = task_find(to); if (k) p = proc_find(k->pid); }
-        return send_to(p, sig);
+        return send_to(p, 0, sig);
     }
     // A group, or everybody. Never handed to macOS as it is: "everybody" there would be the whole Mac.
     int pids[MAX_PROCS], n = proc_list(pids, MAX_PROCS), group = to == 0 ? getpgrp() : pid_out(-to);
@@ -634,7 +748,7 @@ SYS(kill) {
     for (int i = 0; i < n; i++) {
         if (to == -1 ? pids[i] == getpid() || pids[i] == world->init : getpgid(pids[i]) != group) continue;
         if (pids[i] == getpid()) { self = true; continue; }
-        long k = send_to(proc_find(pids[i]), sig);
+        long k = send_to(proc_find(pids[i]), 0, sig);
         if (r) r = k;
     }
     if (self) { if (sig) signal_send(t, sig, 0); r = 0; }

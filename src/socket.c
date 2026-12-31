@@ -297,6 +297,7 @@ SYS(socket) {
     int type = (int)b & 15, fam = family_in((int)a);
     if (a == 16) return netlink_open((int)c, b);
     if (a == 17 || a == 15) return netlink_open(-1, b);  // raw network packets, keys: nobody ever sends any; netd only opens and closes one of the second kind
+    if (a == 31 && world->api >= 31) return bluetooth_open((int)c, b);
     if (fam <= 0) return -97;
     if (fam == AF_UNIX) {
         int kind = type == 5 ? SEQUENCE : type == 2 || type == 3 ? DATAGRAM : 0;
@@ -325,6 +326,7 @@ SYS(bind) {
     UNUSED;
     struct file *file = file_at(a);
     if (file && file->kind == FILE_NETLINK) return netlink_bind(file, (void *)b, c);
+    if (file && file->kind == FILE_BLUETOOTH) return bluetooth_bind(file, (void *)b, c);
     if (*(uint16_t *)b == 1) return unix_bind((int)a, (void *)b, c);
     struct sockaddr_storage m;
     socklen_t n;
@@ -436,6 +438,7 @@ static long broken(struct thread *t, long r, int flags) {
 static long send_msg(struct thread *t, int fd, const struct linux_msg *l, int flags) {
     struct file *file = file_at((uint64_t)fd);
     if (file && file->kind == FILE_NETLINK) return netlink_send(file, l->iov, l->iovlen);
+    if (file && file->kind == FILE_BLUETOOTH) return l->iovlen == 1 ? bluetooth_write(file, l->iov->iov_base, l->iov->iov_len) : -90;
     int kind = kind_of(fd);
     struct packet_header head = {0, pid_in(getpid()), me->uid[0], me->gid[0]};
     struct iovec v[1025];
@@ -764,6 +767,17 @@ SYS(getsockopt) {
         if (!listener_of(fd, &w)) peer_of(fd, &w);
         memcpy((void *)d, &w, *len < sizeof w ? *len : sizeof w);
         *len = sizeof w;
+        return 0;
+    }
+    if (level == 1 && name == 59) {  // SO_PEERGROUPS: logd asks who may read everybody's messages
+        struct cred w;
+        if (!listener_of(fd, &w)) peer_of(fd, &w);
+        struct proc *p = proc_find(pid_out((int)w.pid));
+        if (!w.pid) return -61;
+        uint32_t n = p ? p->ngroups * 4 : 0, room = *len;
+        *len = n;
+        if (room < n) return -34;
+        if (n) memcpy((void *)d, p->groups, n);
         return 0;
     }
     if (level == 1 && name == 31) {  // SO_PEERSEC

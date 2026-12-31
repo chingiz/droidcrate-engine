@@ -289,11 +289,34 @@ index d0cec58..da32643 100644
  	void release() override
  	{
  		Image::release();
+diff --git a/src/OpenGL/libEGL/Context.hpp b/src/OpenGL/libEGL/Context.hpp
+index c9fe4cf..a345e3a 100644
+--- a/src/OpenGL/libEGL/Context.hpp
++++ b/src/OpenGL/libEGL/Context.hpp
+@@ -44,6 +44,10 @@ public:
+ 
+ 	Display *getDisplay() const { return display; }
+ 
++	// EGL_EXT_create_context_robustness
++	bool robustAccess = false;
++	bool loseContextOnReset = false;
++
+ protected:
+ 	Context(egl::Display *display) : display(display) {}
+ 	virtual ~Context() {}
 diff --git a/src/OpenGL/libEGL/libEGL.cpp b/src/OpenGL/libEGL/libEGL.cpp
-index 42f6c2b..85aa2ae 100644
+index 42f6c2b..c43bcb5 100644
 --- a/src/OpenGL/libEGL/libEGL.cpp
 +++ b/src/OpenGL/libEGL/libEGL.cpp
-@@ -818,8 +818,6 @@ EGLBoolean EGLAPIENTRY SwapInterval(EGLDisplay dpy, EGLint interval)
+@@ -241,6 +241,7 @@ const char *EGLAPIENTRY QueryString(EGLDisplay dpy, EGLint name)
+ 		return success("OpenGL_ES");
+ 	case EGL_EXTENSIONS:
+ 		return success("EGL_KHR_create_context "
++		               "EGL_EXT_create_context_robustness "
+ 		               "EGL_KHR_get_all_proc_addresses "
+ 		               "EGL_KHR_gl_texture_2D_image "
+ 		               "EGL_KHR_gl_texture_cubemap_image "
+@@ -818,13 +819,13 @@ EGLBoolean EGLAPIENTRY SwapInterval(EGLDisplay dpy, EGLint interval)
  
  EGLContext EGLAPIENTRY CreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_context, const EGLint *attrib_list)
  {
@@ -302,6 +325,57 @@ index 42f6c2b..85aa2ae 100644
  	TRACE("(EGLDisplay dpy = %p, EGLConfig config = %p, EGLContext share_context = %p, "
  	      "const EGLint *attrib_list = %p)", dpy, config, share_context, attrib_list);
  
+ 	EGLint majorVersion = 1;
+ 	EGLint minorVersion = 0;
++	bool robustAccess = false;
++	bool loseContextOnReset = false;
+ 
+ 	if(attrib_list)
+ 	{
+@@ -867,6 +868,26 @@ EGLContext EGLAPIENTRY CreateContext(EGLDisplay dpy, EGLConfig config, EGLContex
+ 					return error(EGL_BAD_ATTRIBUTE, EGL_NO_CONTEXT);
+ 				}
+ 				break;
++			case EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT:
++				if(attribute[1] != EGL_TRUE && attribute[1] != EGL_FALSE)
++				{
++					return error(EGL_BAD_ATTRIBUTE, EGL_NO_CONTEXT);
++				}
++				robustAccess = attribute[1] == EGL_TRUE;
++				break;
++			case EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT:
++				// A processor that draws is never reset, so there will be nothing to tell.
++				switch(attribute[1])
++				{
++				case EGL_NO_RESET_NOTIFICATION_EXT:   loseContextOnReset = false; break;
++				case EGL_LOSE_CONTEXT_ON_RESET_EXT:   loseContextOnReset = true;  break;
++				default:
++					return error(EGL_BAD_ATTRIBUTE, EGL_NO_CONTEXT);
++				}
++				break;
++			case EGL_CONTEXT_PRIORITY_LEVEL_IMG:
++				// Only a wish. Android 10's wallpaper has it without asking for the extension first.
++				break;
+ 			case EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_KHR:
+ 				switch(attribute[1])
+ 				{
+@@ -923,7 +944,15 @@ EGLContext EGLAPIENTRY CreateContext(EGLDisplay dpy, EGLConfig config, EGLContex
+ 		return error(EGL_BAD_CONTEXT, EGL_NO_CONTEXT);
+ 	}
+ 
+-	return display->createContext(config, shareContext, majorVersion);
++	EGLContext context = display->createContext(config, shareContext, majorVersion);
++
++	if(context != EGL_NO_CONTEXT)
++	{
++		static_cast<egl::Context*>(context)->robustAccess = robustAccess;
++		static_cast<egl::Context*>(context)->loseContextOnReset = loseContextOnReset;
++	}
++
++	return context;
+ }
+ 
+ EGLBoolean EGLAPIENTRY DestroyContext(EGLDisplay dpy, EGLContext ctx)
 diff --git a/src/OpenGL/libEGL/libEGL.hpp b/src/OpenGL/libEGL/libEGL.hpp
 index 71a627a..2e84baf 100644
 --- a/src/OpenGL/libEGL/libEGL.hpp
@@ -328,6 +402,61 @@ index 71a627a..2e84baf 100644
  		if(!loadLibraryAttempted && !libEGL)
  		{
  			#if defined(_WIN32)
+diff --git a/src/OpenGL/libGLESv2/Context.cpp b/src/OpenGL/libGLESv2/Context.cpp
+index 2ad6b02..ccbbedd 100644
+--- a/src/OpenGL/libGLESv2/Context.cpp
++++ b/src/OpenGL/libGLESv2/Context.cpp
+@@ -1959,6 +1959,10 @@ template<typename T> bool Context::getIntegerv(GLenum pname, T *params) const
+ 	// Context::getFloatv.
+ 	switch(pname)
+ 	{
++	case GL_RESET_NOTIFICATION_STRATEGY_EXT:  *params = loseContextOnReset ? GL_LOSE_CONTEXT_ON_RESET_EXT : GL_NO_RESET_NOTIFICATION_EXT; return true;
++	case GL_CONTEXT_ROBUST_ACCESS_EXT:  // Not for OpenGL ES 3: an index into a uniform block isn't checked
++		*params = robustAccess && getClientVersion() < 3;
++		return true;
+ 	case GL_MAX_VERTEX_ATTRIBS:               *params = MAX_VERTEX_ATTRIBS;               return true;
+ 	case GL_MAX_VERTEX_UNIFORM_VECTORS:       *params = MAX_VERTEX_UNIFORM_VECTORS;       return true;
+ 	case GL_MAX_VARYING_VECTORS:              *params = MAX_VARYING_VECTORS;              return true;
+@@ -2534,6 +2538,8 @@ bool Context::getQueryParameterInfo(GLenum pname, GLenum *type, unsigned int *nu
+ 			*numParams = 0;
+ 		}
+ 		break;
++	case GL_RESET_NOTIFICATION_STRATEGY_EXT:
++	case GL_CONTEXT_ROBUST_ACCESS_EXT:
+ 	case GL_MAX_VERTEX_ATTRIBS:
+ 	case GL_MAX_VERTEX_UNIFORM_VECTORS:
+ 	case GL_MAX_VARYING_VECTORS:
+@@ -4528,6 +4534,7 @@ const GLubyte *Context::getExtensions(GLuint index, GLuint *numExt) const
+ 		"GL_EXT_instanced_arrays",
+ 		"GL_EXT_occlusion_query_boolean",
+ 		"GL_EXT_read_format_bgra",
++		"GL_EXT_robustness",
+ 		"GL_EXT_texture_compression_dxt1",
+ 		"GL_EXT_texture_filter_anisotropic",
+ 		"GL_EXT_texture_format_BGRA8888",
+diff --git a/src/OpenGL/libGLESv2/VertexDataManager.cpp b/src/OpenGL/libGLESv2/VertexDataManager.cpp
+index 59062f7..a303e6c 100644
+--- a/src/OpenGL/libGLESv2/VertexDataManager.cpp
++++ b/src/OpenGL/libGLESv2/VertexDataManager.cpp
+@@ -162,6 +162,18 @@ GLenum VertexDataManager::prepareVertexData(GLint start, GLsizei count, Translat
+ 
+ 				sw::Resource *staticBuffer = buffer ? buffer->getResource() : nullptr;
+ 
++				if(buffer && mContext->robustAccess)
++				{
++					// EGL_EXT_create_context_robustness: nothing beyond the end of a buffer may be read.
++					int64_t vertices = isInstanced ? 1 : count;
++					int64_t end = (int64_t)attrib.mOffset + (int64_t)attrib.stride() * (firstVertexIndex + vertices - 1) + attrib.typeSize();
++
++					if(vertices > 0 && end > (int64_t)buffer->size())
++					{
++						return GL_INVALID_OPERATION;
++					}
++				}
++
+ 				if(staticBuffer)
+ 				{
+ 					translated[i].vertexBuffer = staticBuffer;
 diff --git a/src/OpenGL/libGLESv2/libGLESv2.hpp b/src/OpenGL/libGLESv2/libGLESv2.hpp
 index bfd37d0..4b33a10 100644
 --- a/src/OpenGL/libGLESv2/libGLESv2.hpp
@@ -400,6 +529,20 @@ index 19e6018..518f612 100644
  
  		vk::IndexBuffer &indexBuffer = pipeline->getIndexBuffer();
  		indexBuffer.setIndexBufferBinding(executionState.indexBufferBinding, executionState.indexType);
+diff --git a/src/Vulkan/VkConfig.hpp b/src/Vulkan/VkConfig.hpp
+index f0816b8..aff08e6 100644
+--- a/src/Vulkan/VkConfig.hpp
++++ b/src/Vulkan/VkConfig.hpp
+@@ -33,6 +33,9 @@ constexpr uint32_t API_VERSION = VK_API_VERSION_1_2;
+ constexpr uint32_t DRIVER_VERSION = VK_MAKE_VERSION(MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION);
+ constexpr uint32_t VENDOR_ID = 0x1AE0;  // Google, Inc.: https://pcisig.com/google-inc-1
+ constexpr uint32_t DEVICE_ID = 0xC0DE;  // SwiftShader (placeholder)
++// Android 12's ANGLE looks for that one, and then doesn't offer GL_EXT_robustness, without which WebView has no WebGL.
++// Buffers are checked here, and later versions of ANGLE don't make this exception. So it gets another number there.
++uint32_t deviceID();
+ 
+ // Alignment of all Vulkan objects, pools, device memory, images, buffers, descriptors.
+ constexpr VkDeviceSize REQUIRED_MEMORY_ALIGNMENT = 16;  // 16 bytes for 128-bit vector types.
 diff --git a/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp b/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp
 index 3efbafd..47cec56 100644
 --- a/src/Vulkan/VkDeviceMemoryExternalAndroid.cpp
@@ -454,10 +597,47 @@ index 3efbafd..47cec56 100644
  		case VK_IMAGE_ASPECT_PLANE_2_BIT:
  			return reinterpret_cast<const char *>(ahbPlanes.planes[2].data) -
 diff --git a/src/Vulkan/VkPhysicalDevice.cpp b/src/Vulkan/VkPhysicalDevice.cpp
-index 5817d13..3ad2a67 100644
+index 5817d13..ac52566 100644
 --- a/src/Vulkan/VkPhysicalDevice.cpp
 +++ b/src/Vulkan/VkPhysicalDevice.cpp
-@@ -2105,7 +2105,7 @@ VkQueueFamilyProperties PhysicalDevice::getQueueFamilyProperties() const
+@@ -24,10 +24,27 @@
+ 
+ #ifdef __ANDROID__
+ #	include <android/hardware_buffer.h>
++#	include <sys/system_properties.h>
+ #endif
+ 
++#include <cstdlib>
++
+ namespace vk {
+ 
++uint32_t deviceID()
++{
++#ifdef __ANDROID__
++	static const uint32_t id = [] {
++		char sdk[PROP_VALUE_MAX] = "";
++		__system_property_get("ro.build.version.sdk", sdk);
++		return atoi(sdk) == 31 || atoi(sdk) == 32 ? 0xDC12u : DEVICE_ID;
++	}();
++	return id;
++#else
++	return DEVICE_ID;
++#endif
++}
++
+ PhysicalDevice::PhysicalDevice(const void *, void *mem)
+ {
+ }
+@@ -726,7 +743,7 @@ const VkPhysicalDeviceProperties &PhysicalDevice::getProperties() const
+ 			API_VERSION,
+ 			DRIVER_VERSION,
+ 			VENDOR_ID,
+-			DEVICE_ID,
++			deviceID(),
+ 			VK_PHYSICAL_DEVICE_TYPE_CPU,  // deviceType
+ 			"",                           // deviceName
+ 			SWIFTSHADER_UUID,             // pipelineCacheUUID
+@@ -2105,7 +2122,7 @@ VkQueueFamilyProperties PhysicalDevice::getQueueFamilyProperties() const
  	properties.minImageTransferGranularity.width = 1;
  	properties.minImageTransferGranularity.height = 1;
  	properties.minImageTransferGranularity.depth = 1;
@@ -478,6 +658,19 @@ index 5da734d..64c0eae 100644
  
  	void getIndexBuffers(const vk::DynamicState &dynamicState, uint32_t count, uint32_t first, bool indexed, std::vector<std::pair<uint32_t, void *>> *indexBuffers) const;
  
+diff --git a/src/Vulkan/VkPipelineCache.cpp b/src/Vulkan/VkPipelineCache.cpp
+index c187632..4aa01a8 100644
+--- a/src/Vulkan/VkPipelineCache.cpp
++++ b/src/Vulkan/VkPipelineCache.cpp
+@@ -66,7 +66,7 @@ PipelineCache::PipelineCache(const VkPipelineCacheCreateInfo *pCreateInfo, void
+ 	header->headerLength = sizeof(CacheHeader);
+ 	header->headerVersion = VK_PIPELINE_CACHE_HEADER_VERSION_ONE;
+ 	header->vendorID = VENDOR_ID;
+-	header->deviceID = DEVICE_ID;
++	header->deviceID = deviceID();
+ 	memcpy(header->pipelineCacheUUID, SWIFTSHADER_UUID, VK_UUID_SIZE);
+ 
+ 	if(pCreateInfo->pInitialData && (pCreateInfo->initialDataSize > 0))
 diff --git a/src/Vulkan/VkSemaphore.cpp b/src/Vulkan/VkSemaphore.cpp
 index bb61a3d..9192d35 100644
 --- a/src/Vulkan/VkSemaphore.cpp

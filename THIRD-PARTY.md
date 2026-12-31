@@ -66,8 +66,8 @@ marl, SPIRV-Tools and astc-encoder. [drivers/NOTICE](drivers/NOTICE) has all lic
 
 ## Google Play services
 
-`versions/35/droidcrate-google.jar` contains one class of the Android Open Source Project, `PackageInfoUtils`, taken from the
-Android below with one call added in December 2026. It is under the
+`droidcrate-google.jar`, one in each folder of `versions/`, contains one class of the Android Open Source Project, `PackageInfoUtils`
+(`PackageManagerService` for Android 7 and 10), taken from the Android below with one call added in December 2026. It is under the
 [Apache-2.0](art/prebuilt/licenses/Apache-2.0.txt) license.
 
 `scripts/google.sh` downloads [microG](https://github.com/microg/GmsCore)'s apps, by the microG project team (Apache-2.0). They

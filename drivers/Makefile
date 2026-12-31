@@ -11,7 +11,7 @@ WARN  := -Wall -Wextra -Wno-unused-parameter -Werror
 FLAGS := -std=c23 -O2 -fPIC -fvisibility=hidden $(WARN)
 LINK  := -Wl,-z,max-page-size=16384 -Wl,--build-id=none -s
 
-all: gralloc.droidcrate.so mapper2.droidcrate.so hwcomposer.droidcrate.so hwcomposer2.droidcrate.so audio.primary.droidcrate.so droidcrate-audio droidcrate-display
+all: gralloc.droidcrate.so mapper2.droidcrate.so hwcomposer.droidcrate.so hwcomposer2.droidcrate.so audio.primary.droidcrate.so droidcrate-hal droidcrate-display
 # The first is also the mapper.droidcrate.so of Android 14 and newer
 gralloc.droidcrate.so: gralloc.c mapper.c buffer.c buffer.h hal.h
 	$(CC) $(FLAGS) -shared $(LINK) -o $@ gralloc.c mapper.c buffer.c
@@ -28,7 +28,7 @@ hwcomposer2.droidcrate.so: hwcomposer2.c screen.c buffer.c screen.h buffer.h hal
 	$(CC) $(FLAGS) -shared $(LINK) -o $@ hwcomposer2.c screen.c buffer.c
 audio.primary.droidcrate.so: audio.c hal.h
 	$(CC) $(FLAGS) -shared $(LINK) -o $@ audio.c
-droidcrate-audio: audio-service.cpp
+droidcrate-hal: hal-service.cpp
 	$(CXX) --target=aarch64-linux-android30 -std=c++20 -O2 -fPIE -fno-rtti -fno-exceptions $(WARN) \
 		-static-libstdc++ -ffunction-sections -Wl,--gc-sections $(LINK) -o $@ $< ../rootfs-30/system/lib64/libhidlbase.so
 

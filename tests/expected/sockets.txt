@@ -31,6 +31,8 @@ accept4                                              ok
 first words                                          ok
 SO_PEERCRED                                          ok
    uid 1234 gid 2000
+SO_PEERGROUPS: too little room                       ok
+SO_PEERGROUPS                                        ok
 the other side sees us                               ok
   also before we take the call                       ok
 a socket stays connected on its way                  ok
@@ -74,6 +76,8 @@ signalfd: nothing yet                                ok
 signalfd: a child ended                              ok
 signalfd: and can be collected                       ok
 signalfd: kill                                       ok
+signalfd: many of a kind are one                     ok
+signalfd: and the next one comes                     ok
 waitid: leave it                                     ok
 waitid: take it                                      ok
 chown                                                ok

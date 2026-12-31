@@ -11,7 +11,11 @@
 # droidcrate-lan.apk, both of it, for Android 10 and 11.
 # droidcrate-bar.apk, for the status bar of Android 10 to 12L, which has the distance to round corners by itself.
 # droidcrate-clock.apk, for the status bar of older versions, which know nothing of round corners: it moves the clock.
-# Needs aapt2 and apksigner from the Android SDK's build tools, Java, and rootfs-35/.
+# droidcrate-bluetooth.apk, for Android's settings: Bluetooth is off on a new device. Our chip finds nobody, and Android's
+# program for it takes memory.
+# droidcrate-google.apk, for Android 7 and 10 with Google Play services (scripts/google.sh): they only take places and
+# addresses from apps that are signed like Android itself, or like one of this list.
+# ONLY=NAME makes just one of them. Needs aapt2 and apksigner from the Android SDK's build tools, Java, and rootfs-35/.
 set -euo pipefail
 cd "$(dirname "$0")"
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}" out="$PWD/../build/phone" system="$PWD/../rootfs-35/system"
@@ -22,11 +26,12 @@ rm -rf "$out"; mkdir -p "$out"
 values() {   # values NAME QUALIFIER RESOURCES
   mkdir -p "$out/$1/values$2"; echo "<resources>$3</resources>" > "$out/$1/values$2/values.xml"
 }
-package() {   # package NAME TARGET [API]: from the values
+package() {   # package NAME TARGET [API] [PRIORITY]: from the values. Android 7 only takes one of each priority for itself
+  [[ "${ONLY:-$1}" == "$1" ]] || return 0
   cat > "$out/$1.xml" <<END
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.chingiz.droidcrate.${1//-/_}">
     <application android:hasCode="false" />
-    <overlay android:targetPackage="$2" android:isStatic="true" android:priority="1" />
+    <overlay android:targetPackage="$2" android:isStatic="true" android:priority="${4:-1}" />
 </manifest>
 END
   "$tools/aapt2" compile --dir "$out/$1" -o "$out/$1.zip"
@@ -44,7 +49,7 @@ values phone -sw600dp "$(corners 16 10)"    # tablets and foldables
 package phone android 29
 
 values camera-app "" "<dimen name=\"bottom_bar_height_max\">${BAR:-400}dp</dimen>"
-package camera-app com.android.camera2 31
+package camera-app com.android.camera2 24
 
 items() { local i; for i in "$@"; do echo "<item>$i</item>"; done; }
 values ethernet "" "<string-array name=\"networkAttributes\">$(items ethernet,9,9,9,-1,true wifi,1,1,1,-1,true mobile,0,0,0,-1,true mobile_mms,2,0,2,60000,true \
@@ -73,3 +78,9 @@ values bar "" "$(padding 26)"
 values bar -sw500dp "$(padding 0)"
 values bar -sw600dp "$(padding 10)"
 package bar com.android.systemui 29
+
+values bluetooth "" "<bool name=\"def_bluetooth_on\">false</bool>"
+package bluetooth com.android.providers.settings 31
+
+values google "" "<string-array name=\"config_locationProviderPackageNames\">$(items com.google.android.gms com.android.location.fused)</string-array>"
+package google android 24 2

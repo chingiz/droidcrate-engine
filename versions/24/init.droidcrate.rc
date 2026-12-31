@@ -10,6 +10,9 @@ on init
     setprop qemu.hw.mainkeys 0
     # The moving logo needs OpenGL ES 1, which we don't have; and starting takes only a second
     setprop debug.sf.nobootanimation 1
+    # Otherwise apps with the old camera interface (android.hardware.Camera) get no picture: Android would ask our cameras for
+    # photos from before the button was pressed
+    setprop camera.disable_zsl_mode 1
 
 on fs
     # Mounts nothing, but init reads /system/etc/init after it

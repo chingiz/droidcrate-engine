@@ -30,11 +30,11 @@ if [[ -n "$profile" ]]; then
 fi
 
 cp LICENSE THIRD-PARTY.md VERSION dist/README.md "$top/"
-cp scripts/{setup,license,get-android,install-parts,google}.sh scripts/{unpack,precompile,compile-old,get-dex,move-device}.py "$top/scripts/"
+cp scripts/{setup,license,get-android,install-parts,google}.sh scripts/{unpack,precompile,compile-old,get-dex,move-device,server_path}.py "$top/scripts/"
 cp -R art/prebuilt "$top/art/"
 for v in 24 29 30 36; do mkdir "$top/art/$v"; cp -R "art/$v/prebuilt" "$top/art/$v/"; done
 cp -R openjdk-source "$top/"    # the source of the libraries under the GPL has to go out with them
-cp camera/LICENSE camera/NOTICE camera/droidcrate-camera camera/*.xml "$top/camera/"
+cp camera/LICENSE camera/NOTICE camera/droidcrate-camera camera/*.{so,rc,xml} "$top/camera/"
 cp phone/droidcrate* "$top/phone/"
 cp google/*.xml "$top/google/"
 cp drivers/NOTICE drivers/droidcrate-* drivers/*.so "$top/drivers/"

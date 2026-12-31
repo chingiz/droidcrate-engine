@@ -15,6 +15,7 @@ struct timer { bool used, wall; int how, signo, tid; uint64_t value, next, every
 static struct timer timers[TIMERS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int kq = -1, kq_of;
+void timers_after_fork(void) { pthread_mutex_init(&lock, NULL); }
 
 static uint64_t now_of(const struct timer *m) { return m->wall ? clock_gettime_nsec_np(CLOCK_REALTIME) : clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
 

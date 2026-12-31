@@ -7,3 +7,4 @@ DOWNLOAD="635 MB" DISK="2 GB"
 LIKE=33          # everything else about it is in versions/33
 RUNTIME_OF=35    # Android's runtime is that of this version
 ART=art/prebuilt ART_BUILD=build/art/out    # the parts of it that are ours: in the repository, or one's own build
+HAS="camera google"    # what not all versions have

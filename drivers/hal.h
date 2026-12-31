@@ -163,3 +163,79 @@ struct audio_device {
         } since9;
     };
 };
+
+// ---- the cameras ---- (what later versions add at the end is only read if a driver says that it is that new)
+struct camera_info {
+    int facing, orientation;    // facing: 0 is the back
+    uint32_t device_version;
+    const void *description;    // camera_metadata, as everywhere below
+    int cost;
+    char **conflicts;
+    size_t conflict_count;
+};
+struct vendor_tags { void *functions[5], *reserved[8]; };
+struct camera_module {
+    struct module common;
+    int (*count)(void);
+    int (*info)(int id, struct camera_info *);
+    int (*callbacks)(const void *);
+    void (*vendor_tags)(struct vendor_tags *);
+    int (*open_legacy)(const struct module *, const char *id, uint32_t version, struct device **);
+    int (*torch)(const char *id, bool on);
+    int (*init)(void);
+    void *reserved[5];
+};
+struct camera_stream {
+    int type;                   // 0: out of the camera
+    uint32_t width, height;
+    int format;
+    uint32_t usage, max_buffers;
+    void *priv;
+    int32_t colors;
+    int rotation;
+    void *reserved[7];
+};
+struct camera_streams { uint32_t count; struct camera_stream **all; uint32_t mode; const void *settings; };
+struct camera_buffer { struct camera_stream *stream; buffer_handle_t *buffer; int status, acquire, release; };  // status: 0 is fine; then fences
+struct camera_request {
+    uint32_t frame;
+    const void *settings;       // NULL: those of the last one
+    struct camera_buffer *input;
+    uint32_t count;
+    const struct camera_buffer *buffers;
+};
+struct camera_result {
+    uint32_t frame;
+    const void *result;
+    uint32_t count;
+    const struct camera_buffer *buffers, *input;
+    uint32_t part;
+    void *later[3];
+};
+struct camera_message {
+    int type;                   // 1: an error, 2: the shutter
+    union {
+        struct { uint32_t frame; struct camera_stream *stream; int code; } error;    // code 4: a buffer without a picture
+        struct { uint32_t frame; uint64_t time; } shutter;
+        uint8_t room[32];
+    };
+};
+struct camera_callbacks {
+    void (*result)(const struct camera_callbacks *, const struct camera_result *);
+    void (*notify)(const struct camera_callbacks *, const struct camera_message *);
+};
+struct camera_device;
+struct camera_functions {
+    int (*initialize)(const struct camera_device *, const struct camera_callbacks *);
+    int (*configure)(const struct camera_device *, struct camera_streams *);
+    void *unused;
+    const void *(*defaults)(const struct camera_device *, int kind);
+    int (*request)(const struct camera_device *, struct camera_request *);
+    void *unused2;
+    void (*dump)(const struct camera_device *, int fd);
+    int (*flush)(const struct camera_device *);
+    void *reserved[8];
+};
+struct camera_device { struct device common; const struct camera_functions *functions; void *priv; };
+_Static_assert(sizeof(struct camera_stream) == 96 && offsetof(struct camera_stream, priv) == 24 && sizeof(struct camera_buffer) == 32
+    && offsetof(struct camera_result, part) == 40 && offsetof(struct camera_message, shutter.time) == 16, "Android's layout");

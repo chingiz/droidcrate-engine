@@ -113,7 +113,9 @@ $(O)/%.o: $(A)/% | $(GEN)
 	$(cxx)
 
 # --- link, against Android's own libraries
-FLAGS := -fuse-ld=lld -nostdlib++ -Wl,--gc-sections -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL -Wl,--allow-shlib-undefined \
+# (Android 10's crash reports and stack traces need code at the same place in the file as in memory, as in Google's libraries)
+, := ,
+FLAGS := -fuse-ld=lld -nostdlib++ -Wl,--gc-sections -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL -Wl,--allow-shlib-undefined $(if $(filter 29,$(API)),-Wl$(,)-z$(,)separate-loadable-segments) \
   -L$(OUT) -L$(ARTFS) -L$(ROOT)/apex/com.android.adbd/lib64 -L$(ROOT)/system/lib64 -L$(ROOT)/apex/com.android.runtime/lib64/bionic
 LINK = @mkdir -p $(OUT); echo "  link $(@F)"; $(CXX) -shared -Wl,-soname,$(@F) -Wl,--no-undefined -Wl,--build-id=sha1 $(FLAGS)
 $(addprefix $(OUT)/,libartbase.so libdexfile.so libprofile.so libart.so libart-compiler.so libopenjdkjvm.so libadbconnection.so libopenjdkjvmti.so $(DEX2OAT)): | $(CXXLIB)

@@ -6,8 +6,12 @@
 //   msr tpidr_el0, xN    -> branch to a stub that stores it there
 //   mrs xN, ctr_el0      -> branch to a stub with a constant (macOS doesn't let programs read it)
 //   mrs xN, <CPU id>     -> mov xN, #0 (same reason)
+//   str x30, [x18], #8   -> nop
+//   ldr x30, [x18, #-8]! -> nop
 //
-// macOS overwrites TPIDR_EL0 at every context switch (tests/cpu.c), hence the second and third.
+// macOS overwrites TPIDR_EL0 at every context switch (tests/cpu.c), hence the second and third. It clears x18, too, and
+// Android's Bluetooth keeps a second copy of its return addresses in a stack there, against attacks (Clang's "shadow
+// call stack"). The first copy is on the normal stack, and the instruction before that ldr has just read it.
 // Stubs live within branch range of the code, one block per mapping.
 //
 // Libraries for 4 KB pages can have the end of their code and the start of their data in one Mac page, which can't be
@@ -61,6 +65,10 @@ static int stub_size(uint32_t w) {
     }
     return 0;
 }
+
+// Breakpoints and other words that a debugger wrote into code: what it saw there before, and what was there really
+static struct { uint64_t at; uint32_t shown, now, had, had_copy; } pokes[1024];
+static int pokes_n;
 
 static uint32_t branch(uint32_t op, const uint32_t *from, const uint32_t *to) {
     long d = to - from;
@@ -220,12 +228,14 @@ static uint32_t *move_one(uint32_t w, uint64_t from, uint32_t *to, uint32_t *s, 
 static bool is_conditional(uint32_t w) { int bits, low; int64_t far; return distance(w, &bits, &low, &far) && bits != 26; }
 #define TAIL_AT 4                 // in the pool, after the island
 
+static bool shadow_stack(uint32_t w) { return w == 0xf800865e || w == 0xf85f8e5e; }
 static size_t scan(uint32_t *code, uint32_t *end) {
     size_t need = 0;
     for (uint32_t *p = code; p < end; p++) {
         if ((*p & 0xffe0001f) == SVC && odd_svc(p, code, end)) *p = SVC;
         need += (size_t)stub_size(*p);
         if ((*p & 0xfffff000) == 0xd5380000) *p = 0xd2800000 | (*p & 31);
+        if (shadow_stack(*p)) *p = 0xd503201f;
     }
     return need;
 }
@@ -287,7 +297,7 @@ int patch_code(uint64_t start, size_t len, uint64_t pool_at, size_t room, uint64
 bool patch_needed(uint64_t start, size_t len) {
     const uint32_t *code = (uint32_t *)start, *end = code + len / 4;
     for (const uint32_t *p = code; p < end; p++)
-        if (stub_size(*p) || (*p & 0xfffff000) == 0xd5380000 || ((*p & 0xffe0001f) == SVC && odd_svc(p, code, end))) return true;
+        if (stub_size(*p) || (*p & 0xfffff000) == 0xd5380000 || shadow_stack(*p) || ((*p & 0xffe0001f) == SVC && odd_svc(p, code, end))) return true;
     return false;
 }
 
@@ -319,6 +329,7 @@ bool patched_already(uint64_t start, size_t len) {
 
 void patch_forget(uint64_t start, size_t len, bool gone) {
     patch_lock();
+    for (int i = 0; gone && i < pokes_n; i++) if (pokes[i].at >= start && pokes[i].at < start + len) pokes[i].at = 0;
     for (struct region **p = &regions; *p;) {
         struct region *r = *p;
         if (gone && start <= r->start && r->end <= start + len) {
@@ -331,6 +342,79 @@ void patch_forget(uint64_t start, size_t len, bool gone) {
         }
     }
     patch_unlock();
+}
+
+// ---- for debuggers (trace.c) ----
+
+bool patch_in_stub(uint64_t pc) {
+    if (patch_original(pc) != pc) return false;
+    patch_lock();
+    bool in = false;
+    for (struct region *r = regions; r && !in; r = r->next) in = pc >= r->pool && pc < r->pool + r->pool_len;
+    patch_unlock();
+    return in;
+}
+
+static int poke_find(uint64_t at) { for (int i = 0; i < pokes_n; i++) if (pokes[i].at == at) return i; return -1; }
+
+// The word at `at` as it was before it was rewritten. The lock is held.
+static uint32_t shown(uint64_t at, uint32_t w, const struct region *r) {
+    int i = poke_find(at);
+    if (i >= 0) return pokes[i].now;
+    if ((w & 0x7c000000) != 0x14000000) return w;
+    uint64_t to = at + (uint64_t)((int64_t)((int32_t)(w << 6) >> 6) * 4), old = patch_original(to);
+    if (to < r->pool || to >= r->pool + r->pool_len) return w;
+    if (old != to) return (w & 0xfc000000) | ((uint32_t)((int64_t)(old - at) / 4) & 0x3ffffff);  // into the copy of the tail
+    const uint32_t *s = (const uint32_t *)to;
+    if (s[0] == 0xa9bf7bf0) return SVC;
+    if ((s[0] & ~31u) == 0xd53bd060) return 0xd53bd040 | (s[0] & 31);
+    if (s[0] == 0xa9bf47f0) return 0xd51bd040 | (s[1] >> 16 & 31);
+    if ((s[0] & ~31u) == (0xd2800000 | 0x8004 << 5)) return 0xd53b0020 | (s[0] & 31);
+    return w;
+}
+void patch_show(uint64_t at, uint8_t *bytes, uint64_t n) {
+    patch_lock();
+    for (struct region *r = regions; r; r = r->next) {
+        uint64_t from = at > r->start ? at : r->start, to = at + n < r->end ? at + n : r->end;
+        if (from >= to || (!r->pool && !pokes_n)) continue;
+        for (uint64_t p = from & ~3ull; p < to; p += 4) {
+            uint32_t is, was;
+            if (p >= at && p + 4 <= at + n) memcpy(&is, bytes + (p - at), 4); else is = *(uint32_t *)p;
+            if ((was = shown(p, is, r)) == is) continue;
+            for (int b = 0; b < 4; b++) if (p + (uint64_t)b >= at && p + (uint64_t)b < at + n) bytes[p + (uint64_t)b - at] = (uint8_t)(was >> 8 * b);
+        }
+    }
+    patch_unlock();
+}
+long patch_put(uint64_t at, uint32_t w) {
+    uint32_t *copy = (uint32_t *)patch_moved(at);
+    patch_lock();
+    struct region *r = regions;
+    while (r && (at < r->start || at >= r->end)) r = r->next;
+    int i = r ? poke_find(at) : -1;
+    if (r && i < 0) {
+        uint32_t is = *(uint32_t *)at, was = shown(at, is, r);
+        if (was == w) { patch_unlock(); return 0; }
+        for (i = 0; i < pokes_n && pokes[i].at;) i++;
+        if (i == 1024) i = -1;
+        else {
+            if (i == pokes_n) pokes_n++;
+            pokes[i].at = at;
+            pokes[i].shown = was;
+            pokes[i].had = is;
+            pokes[i].had_copy = copy ? *copy : 0;
+        }
+    }
+    patch_unlock();
+    if (i < 0) return -12;
+    bool back = w == pokes[i].shown;
+    // A system call can't stand there as it is: macOS would take it for one of its own. Single steps know what is meant.
+    uint32_t one = back ? pokes[i].had : (w & 0xffe0001f) == SVC ? 0xd4200000 : w, two = back ? pokes[i].had_copy : one;
+    pokes[i].now = w;
+    long e = mem_poke(at, &one, 4);
+    if (!e && copy) e = mem_poke((uint64_t)copy, &two, 4);
+    if (back || e) pokes[i].at = 0;
+    return e;
 }
 
 // dce_entry's x30 points at a stub's `ldp`; the branch after it leads back to Android's code.

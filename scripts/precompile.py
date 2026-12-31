@@ -17,6 +17,8 @@ import re
 import subprocess
 import sys
 
+import server_path
+
 TOP = pathlib.Path(__file__).resolve().parent.parent
 ROOT = pathlib.Path(sys.argv[sys.argv.index("--root") + 1]).resolve() if "--root" in sys.argv else TOP / "rootfs-35"
 ENGINE = next(p for p in (TOP / "bin/droidcrate-engine", TOP / "build/droidcrate-engine") if p.exists())
@@ -25,18 +27,21 @@ OURS = b"oat\ndc1\0"  # the version in our compiled files (art/runtime/oat/oat.h
 CORE = "/system/framework/arm64/boot"
 RUNTIME = "/apex/com.android." + ("art" if API >= 30 else "runtime")
 SERVICES = "/system/framework/services.jar"
-RULE = "/system/framework/droidcrate-google.jar"  # before services.jar on the server's class path, see google/build.sh
+RULE = server_path.RULE  # before services.jar on the server's class path, see google/build.sh
 PARTS = [p for p in ("system", "product", "system_ext") if not (ROOT / p).is_symlink()]
 PRODUCT, EXTRA = ("/" + p if p in PARTS else "/system/" + p for p in ("product", "system_ext"))
-FRAMEWORK, WINDOW = "PCL[/system/framework/%s.jar]", "PCL[" + EXTRA + "/framework/androidx.window.%s.jar]"
-WINDOWS = [WINDOW % "extensions", WINDOW % "sidecar"]
+def app_with(*names):
+    """The class path of an app that uses these libraries, as far as this Android has them, and those for windows."""
+    files = ["/system/framework/%s.jar" % n for n in names] + [EXTRA + "/framework/androidx.window.%s.jar" % n for n in ("extensions", "sidecar")]
+    return "PCL[]{" + "#".join("PCL[" + f + "]" for f in files if (ROOT / f[1:]).exists()) + "}"
+
+
 ADDED = {  # what isn't in Android's image: how much to compile, and the libraries it uses, in Android's order
-    RULE: ("speed", FRAMEWORK % "com.android.location.provider"),
+    RULE: ("speed", None),  # the same as services.jar's, which comes next
     # microG's apps: "verify" gives their processes one file of code to share, instead of 49 MB for each. Compiling all of
     # it takes 140 MB more and saves nothing measurable.
-    PRODUCT + "/priv-app/GmsCore/GmsCore.apk": ("verify", "PCL[]{" + "#".join([
-        FRAMEWORK % name for name in ("android.test.base", "com.android.location.provider", "org.apache.http.legacy")] + WINDOWS) + "}"),
-    PRODUCT + "/priv-app/Phonesky/Phonesky.apk": ("verify", "PCL[]{" + "#".join([FRAMEWORK % "android.test.base"] + WINDOWS) + "}"),
+    PRODUCT + "/priv-app/GmsCore/GmsCore.apk": ("verify", app_with("android.test.base", "com.android.location.provider", "org.apache.http.legacy")),
+    PRODUCT + "/priv-app/Phonesky/Phonesky.apk": ("verify", app_with("android.test.base")),
 }
 
 
@@ -160,10 +165,12 @@ def names_only(path):
 def context(odex, was):
     """The files whose classes come before this one's. Android ignores compiled code that was made for others."""
     names = names_only(was.get("classpath", "PCL[]"))
+    if names == "&" and source(odex) == SERVICES and host(RULE).exists():
+        return "PCL[" + RULE + "]"  # server_path.hide() turns it back
     if host(RULE).exists():
         names = names.replace(SERVICES, RULE + ":" + SERVICES)
         if source(odex) == SERVICES:
-            names = names.replace("]", ":" + RULE + "]", 1)
+            names = names.replace("]", ":" + RULE + "]", 1).replace("[:", "[")
     # One library of Telecom's is a part of Android itself now, and its file is gone
     return re.sub(r"\{PCL\[(/[^]:]+)\]\}", lambda m: m[0] if host(m[1]).exists() else "", names)
 
@@ -173,7 +180,8 @@ def old_settings(odex):
     jar = source(odex)
     if jar in ADDED:
         was = dict(settings(host("/system/framework/oat/arm64/services.odex.orig"))[0])
-        was["compiler-filter"], was["classpath"] = ADDED[jar]
+        was["compiler-filter"], libraries = ADDED[jar]
+        was["classpath"] = libraries or was.get("classpath", "PCL[]")
         return was
     old = odex.with_name(odex.name + ".orig")
     return settings(old if old.exists() else odex)[0]
@@ -182,7 +190,10 @@ def old_settings(odex):
 def current(odex):
     """Whether this file is ours and fits."""
     found, ours = settings(odex) if odex.exists() else (None, False)
-    return ours and names_only(found.get("classpath", "PCL[]")) == context(odex, old_settings(odex))
+    was = context(odex, old_settings(odex))
+    if ours and found.get("classpath") == "&" and was != "&":
+        return server_path.knows_rule(odex)
+    return ours and names_only(found.get("classpath", "PCL[]")) == was
 
 
 def one(odex):
@@ -205,6 +216,8 @@ def one(odex):
         else:
             amount = "speed"
     code, text = dex2oat([jar], ":".join(ALL), versions(ALL), out, more + ["--compiler-filter=" + amount, "-j2"])
+    if not code and was.get("classpath") == "&" and context(odex, was) != "&":
+        server_path.hide(odex)
     return odex.name, code, text
 
 
@@ -218,6 +231,7 @@ IMAGES = "/system/framework/boot.art" + (":" + SECOND.replace("/arm64", "") + ".
 def add_server_parts():
     """The parts of Android 10's and 11's system server that come in packages of their own."""
     path = re.search(r"SYSTEMSERVERCLASSPATH (\S+)", (ROOT / "init.environ.rc").read_text())[1].split(":")
+    path = [jar for jar in path if jar != RULE]  # context() puts it in again
     for i, jar in enumerate(path):
         if jar.startswith("/apex/"):
             ADDED[jar] = "speed", "PCL[" + ":".join(path[:i]) + "]"

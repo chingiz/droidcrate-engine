@@ -319,7 +319,7 @@ SYS(epoll_pwait) {
     int fds[128], max = (int)c < 128 ? (int)c : 128, ms = (int)d;
     if (!file || file->kind != FILE_EPOLL || max <= 0) return fcntl((int)a, F_GETFD) < 0 ? -9 : -22;
     struct epoll *p = file->data;
-    int64_t end = (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ll;
+    int64_t end = ms > 0 ? wait_until(t, ms * 1000000ll) : 0;
     for (;;) {
         int64_t left = ms > 0 ? end - (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
         struct timespec ts = {0};
@@ -368,9 +368,11 @@ long file_read(struct thread *t, int fd, struct file *f, void *buf, uint64_t len
     case FILE_EVENT: return event_read(fd, f, buf, len);
     case FILE_TIMER: return timer_read(t, fd, f, buf, len);
     case FILE_PACKET: case FILE_NETLINK: return packet_read(t, fd, buf, len);
-    case FILE_SIGNAL: return len < 128 ? -22 : err(read(fd, buf, len / 128 * 128));
+    case FILE_SIGNAL: return signal_file_read(fd, buf, len);
+    case FILE_BLUETOOTH: return err(read(fd, buf, len));
     case FILE_FOLDER: return -21;
     case FILE_CONTROL: return control_read(f, buf, len);
+    case FILE_MEMORY: { struct memory_file *m = f->data; long r = memory_pread(f, buf, len, m->at, false); if (r > 0) m->at += (uint64_t)r; return r; }
     case FILE_FUSE:
         for (;;) {
             struct pollfd p = {fd, POLLIN, 0};
@@ -391,7 +393,9 @@ long file_write(int fd, struct file *f, const void *buf, uint64_t len) {
     case FILE_EVENT: return event_write(fd, f, buf, len);
     case FILE_PACKET: case FILE_NETLINK: return packet_write(thread_self(), fd, buf, len);
     case FILE_CONTROL: return control_write(f, buf, len);
+    case FILE_MEMORY: { struct memory_file *m = f->data; long r = memory_pread(f, (void *)buf, len, m->at, true); if (r > 0) m->at += (uint64_t)r; return r; }
     case FILE_FUSE: return (long)len;
+    case FILE_BLUETOOTH: return bluetooth_write(f, buf, len);
     }
     return -22;
 }
@@ -447,6 +451,7 @@ void file_close(int fd) {
     if (old.kind == FILE_BINDER) binder_close(old.data);
     else if (old.kind == FILE_FOLDER) folder_close(old.data);
     else if (old.kind == FILE_NETLINK) netlink_close(old.data);
+    else if (old.kind == FILE_BLUETOOTH) bluetooth_close(old.data);
     else if (old.kind != FILE_EVENT && old.kind != FILE_PACKET && old.kind != FILE_SIGNAL) keep_free(old.data);
 }
 
@@ -454,7 +459,7 @@ void files_after_fork(void) {
     pthread_mutex_init(&lock, NULL);
     for (int fd = 0; fd <= top; fd++) {  // in order, so a new number never takes a place still needed
         struct file *f = files[fd];
-        if (!f || f->kind == FILE_EVENT || f->kind == FILE_PACKET || f->kind == FILE_NETLINK || f->kind == FILE_SIGNAL) continue;
+        if (!f || f->kind == FILE_EVENT || f->kind == FILE_PACKET || f->kind == FILE_NETLINK || f->kind == FILE_SIGNAL || f->kind == FILE_BLUETOOTH) continue;
         int first = 0;
         while (first < fd && files[first] != f) first++;
         int new = first < fd ? dup(first) : kqueue();

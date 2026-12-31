@@ -10,6 +10,7 @@ real-time signals                                    ok
 registers survive a storm of signals                 ok
 a null pointer write is SIGSEGV at that address      ok
 a write to read-only memory is SIGSEGV               ok
+the place of a fault survives it, too                ok
 a handler can change registers and continue          ok
 a SIGSEGV that somebody sends interrupts a call      ok
 and ends a program that doesn't expect it            ok
@@ -107,4 +108,11 @@ but not to others                                    ok
 a new file is theirs from the first moment           ok
 a new folder too                                     ok
 uid=1000(system) gid=2000(shell) groups=2000(shell),9,1005(audio),3003(inet)
+a thread with its own descriptors                    ok
+which leaves those of the others alone               ok
+a file without a name                                ok
+gets one                                             ok
+children of a busy process                           ok
+kill a child at once                                 ok
+a signal in the last moment of a system call         ok
 load a library at run time                           ok

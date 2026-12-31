@@ -57,6 +57,26 @@ void memory_facts(uint64_t *total, uint64_t *available, uint64_t *cached) {
     *cached = (uint64_t)v.external_page_count * PAGE;
 }
 
+// Of another process, macOS says it, too. What it doesn't know is where its first stack is.
+static void maps_of(int pid, FILE *f) {
+    struct proc_regionwithpathinfo r;
+    for (uint64_t at = place; proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, at, &r, sizeof r) > 0; at = r.prp_prinfo.pri_address + r.prp_prinfo.pri_size) {
+        struct proc_regioninfo *i = &r.prp_prinfo;
+        if (i->pri_flags & 1) continue;    // the part that all programs on the Mac share
+        char guest[1024] = "", *host = r.prp_vip.vip_path;
+        struct code k;
+        uint64_t off = i->pri_offset;
+        if (*host && cache_source(host, &k)) {
+            bool helper = off >= PAGE + k.len;
+            off = helper ? 0 : off - PAGE + k.off;
+            host = helper ? "" : k.path;
+        }
+        if (*host) path_guest(host, guest);
+        fprintf(f, "%llx-%llx %c%c%c%c %08llx 00:00 0 %s%s\n", i->pri_address, i->pri_address + i->pri_size, i->pri_protection & 1 ? 'r' : '-',
+                i->pri_protection & 2 ? 'w' : '-', i->pri_protection & 4 ? 'x' : '-', i->pri_share_mode == SM_TRUESHARED ? 's' : 'p',
+                off, *guest ? "                          " : "", guest);
+    }
+}
 static void maps(FILE *f) {
     mach_vm_address_t at = place;  // below that is only what belongs to macOS
     mach_vm_size_t len;
@@ -93,7 +113,7 @@ static void mounts(FILE *f, bool info) {
         struct mount *m = &world->mounts[i], source = *m;
         if (!mount_visible(m)) continue;
         if (m->bind) mount_of(m->from, &source);
-        const char *how = m->image ? "ro" : "rw";
+        const char *how = m->image || source.image ? "ro" : "rw";
         const char *type = *m->type ? m->type : *source.type ? source.type : "ext4", *device = *m->device ? m->device : *source.device ? source.device : "none";
         if (info) fprintf(f, "%u 1 0:%u / %s %s,relatime shared:%u - %s %s %s%s%s\n", m->id, m->id, m->at, how, m->id, type, device, how, *m->options ? "," : "", m->options);
         else fprintf(f, "%s %s %s %s,relatime%s%s 0 0\n", device, m->at, type, how, *m->options ? "," : "", m->options);
@@ -102,9 +122,15 @@ static void mounts(FILE *f, bool info) {
 
 // ---- control groups ----------------------------------------------------------------------------
 
+// Up to Android 11 the groups of apps and services are in /acct. 0: not a place for groups, else how long its name is.
+static size_t cgroup_root(const char *guest) {
+    size_t n = !strncmp(guest, CGROUPS, sizeof CGROUPS - 1) ? sizeof CGROUPS - 1 : world->api < 31 && !strncmp(guest, "/acct", 5) ? 5 : 0;
+    return guest[n] == '/' || !guest[n] ? n : 0;
+}
 static bool cgroup_file(const char *guest, char folder[256], const char **name) {
-    if (strncmp(guest, CGROUPS "/", sizeof CGROUPS)) return false;
-    const char *rel = guest + sizeof CGROUPS - 1, *cut = strrchr(rel, '/');
+    size_t n = cgroup_root(guest);
+    if (!n || !guest[n]) return false;
+    const char *rel = guest + n, *cut = strrchr(rel, '/');
     snprintf(folder, 256, "%.*s", cut == rel ? 1 : (int)(cut - rel), rel);
     *name = cut + 1;
     return true;
@@ -145,7 +171,7 @@ static bool old_cgroup_file(const char *guest) {
 
 enum { NONE = 0, TEXT, CONTROL, FOLDER, LINK };  // CONTROL can be written too
 
-static const char process_files[] = "attr cgroup cmdline comm cwd environ exe fd fdinfo io limits loginuid maps mem mountinfo mounts net ns oom_adj "
+static const char process_files[] = "attr auxv cgroup cmdline comm cwd environ exe fd fdinfo io limits loginuid maps mem mountinfo mounts net ns oom_adj "
     "oom_score oom_score_adj personality root sched schedstat smaps smaps_rollup stat statm status task timerslack_ns wchan";
 static const char task_files[] = "attr cgroup comm cwd exe fd io oom_adj oom_score_adj sched schedstat stat statm status wchan";
 static const char general_files[] = "cgroups cmdline cpuinfo devices diskstats filesystems kmsg loadavg meminfo misc modules mounts net partitions "
@@ -191,7 +217,12 @@ static int process_file(struct proc *p, int tid, const char *name, FILE *f) {
         if (a) fwrite(a, 1, p->args_len < ARGS_SIZE ? p->args_len : ARGS_SIZE, f);
         proc_args_done(a);
     } else if (IS("maps") || IS("smaps")) {
-        if (p == me) maps(f);
+        if (p == me) maps(f); else maps_of(p->pid, f);
+    } else if (IS("mem")) {                // see proc_open
+    } else if (IS("auxv")) {
+        size_t n = 0;
+        while (n + 2 < sizeof p->aux / 8 && p->aux[n]) n += 2;
+        fwrite(p->aux, 8, n + 2, f);
     } else if (IS("mounts")) mounts(f, false);
     else if (IS("mountinfo")) mounts(f, true);
     else if (IS("cgroup")) fprintf(f, "%s0::%s\n", world->api < 29 ? "2:cpuset:/\n1:cpu:/\n" : "", p->cgroup);
@@ -201,7 +232,7 @@ static int process_file(struct proc *p, int tid, const char *name, FILE *f) {
     else if (IS("io")) fprintf(f, "rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n");
     else if (IS("wchan")) fprintf(f, "0");
     else if (IS("limits")) fprintf(f, "Limit                     Soft Limit           Hard Limit           Units     \nMax open files            32768                32768                files     \n");
-    else if (IS("statm")) { usage_of(p, &u); fprintf(f, "%llu %llu %llu 1 0 %llu 0\n", u.size / 4096, u.resident / 4096, u.resident / 8192, u.resident / 8192); }
+    else if (IS("statm")) { usage_of(p, &u); fprintf(f, "%llu %llu %llu 1 0 %llu 0\n", u.size / world->page, u.resident / world->page, u.resident / 2 / world->page, u.resident / 2 / world->page); }
     else if (IS("smaps_rollup")) {
         usage_of(p, &u);
         struct rusage_info_v4 r = {0};
@@ -216,13 +247,13 @@ static int process_file(struct proc *p, int tid, const char *name, FILE *f) {
         proc_pidinfo(p->pid, PROC_PIDTBSDINFO, 0, &b, sizeof b);
         struct proc *up = proc_find(p->parent);
         fprintf(f, "%d (%s) %c %d %d %d 0 -1 4194560 0 0 0 0 %llu %llu 0 0 20 0 %d 0 %llu %llu %llu 18446744073709551615 0 0 %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-                tid, comm, p == me ? 'R' : 'S', up ? pid_in(p->parent) : pid == 1 ? 0 : 1, pid_in((int)b.pbi_pgid), pid_in((int)b.pbi_pgid), u.user, u.sys, u.threads,
-                u.start, u.size, u.resident / 4096, p == me ? opt.stack_start : 0);
+                tid, comm, p == me ? 'R' : trace_stopped(tid) ? 't' : 'S', pid == 1 ? 0 : up ? pid_in(p->parent) : 1, pid_in((int)b.pbi_pgid), pid_in((int)b.pbi_pgid), u.user, u.sys, u.threads,
+                u.start, u.size, u.resident / world->page, p == me ? opt.stack_start : 0);
     } else if (IS("status")) {
         usage_of(p, &u);
         struct proc *up = proc_find(p->parent);
         fprintf(f, "Name:\t%s\nUmask:\t%04o\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nFDSize:\t256\nGroups:\t",
-                comm, p->umask, p == me ? "R (running)" : "S (sleeping)", pid, tid, up ? pid_in(p->parent) : pid == 1 ? 0 : 1, p->tracer ? pid_in(p->tracer) : 0, p->uid[0], p->uid[1], p->uid[2], p->uid[3], p->gid[0], p->gid[1], p->gid[2], p->gid[3]);
+                comm, p->umask, p == me ? "R (running)" : trace_stopped(tid) ? "t (tracing stop)" : "S (sleeping)", pid, tid, pid == 1 ? 0 : up ? pid_in(p->parent) : 1, p->tracer ? pid_in(p->tracer) : 0, p->uid[0], p->uid[1], p->uid[2], p->uid[3], p->gid[0], p->gid[1], p->gid[2], p->gid[3]);
         for (uint32_t i = 0; i < p->ngroups; i++) fprintf(f, "%u ", p->groups[i]);
         uint64_t kb = u.resident / 1024;
         fprintf(f, "\nVmPeak:\t%8llu kB\nVmSize:\t%8llu kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t%8llu kB\nVmRSS:\t%8llu kB\nRssAnon:\t%8llu kB\nRssFile:\t%8llu kB\nRssShmem:\t       0 kB\n"
@@ -338,10 +369,10 @@ static int general_file(const char *name, FILE *f) {
             "VmallocUsed:           0 kB\nVmallocChunk:          0 kB\nCmaTotal:              0 kB\nCmaFree:               0 kB\n",
             total >> 10, now >> 10, free_ >> 10, cached >> 11, cached >> 11, cached >> 11, cached >> 12, cached >> 12);
         else if (IS("vmstat")) fprintf(f, "nr_free_pages %llu\nnr_inactive_file %llu\nnr_active_file %llu\nworkingset_refault 0\nworkingset_refault_file 0\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\npgfault 0\npgmajfault 0\n"
-            "pgscan_kswapd 0\npgscan_direct 0\npgscan_direct_throttle 0\npgsteal_kswapd 0\noom_kill 0\n", now >> 12, cached >> 13, cached >> 13);
+            "pgscan_kswapd 0\npgscan_direct 0\npgscan_direct_throttle 0\npgsteal_kswapd 0\noom_kill 0\n", now / world->page, cached / 2 / world->page, cached / 2 / world->page);
         else fprintf(f, "Node 0, zone   Normal\n  per-node stats\n      nr_inactive_anon 0\n      nr_active_anon 0\n      nr_inactive_file %llu\n      nr_active_file %llu\n  pages free     %llu\n        boost    0\n        min      2816\n"
             "        low      3520\n        high     4224\n        spanned  %llu\n        present  %llu\n        managed  %llu\n        protection: (0, 0, 0, 0)\n      nr_free_pages %llu\n",
-            cached >> 13, cached >> 13, now >> 12, total >> 12, total >> 12, total >> 12, now >> 12);
+            cached / 2 / world->page, cached / 2 / world->page, now / world->page, total / world->page, total / world->page, total / world->page, now / world->page);
         return TEXT;
     }
     return NONE;
@@ -384,7 +415,7 @@ static int look(const char *guest, FILE *f) {
     if (selinux_asks(guest)) return CONTROL;
     if (cgroup_file(guest, folder, &name) && listed(cgroup_files, name)) {
         char dir[512];
-        snprintf(dir, sizeof dir, CGROUPS "%s", strcmp(folder, "/") ? folder : "");
+        snprintf(dir, sizeof dir, "%.*s", (int)(name - 1 - guest), guest);
         if (!folder_exists(dir)) return NONE;
         if (!f) return CONTROL;
         int pids[MAX_PROCS];
@@ -429,6 +460,7 @@ long control_write(struct file *file, const char *buf, uint64_t len) {
         } else if (!strcmp(name, "cgroup.kill")) {
             int pids[MAX_PROCS], n = cgroup_members(folder, true, pids, MAX_PROCS);
             for (int i = 0; i < n; i++) kill(pids[i], SIGKILL);
+            for (int i = 0; i < n; i++) trace_killed(pids[i]);
         }
         return (long)len;
     }
@@ -480,6 +512,8 @@ static void add_list(struct folder *d, const char *list) {
     }
 }
 
+static pthread_mutex_t fds_lock = PTHREAD_MUTEX_INITIALIZER;
+void folders_after_fork(void) { pthread_mutex_init(&fds_lock, NULL); }
 static long folder_open(const char *guest, uint64_t flags) {
     struct folder *d = keep_new(sizeof *d);
     char num[16], host[1024];
@@ -499,18 +533,17 @@ static long folder_open(const char *guest, uint64_t flags) {
             for (int i = 0; i < MAX_THREADS; i++) if (world->tasks[i].tid && world->tasks[i].pid == pid) { snprintf(num, sizeof num, "%d", world->tasks[i].tid); add(d, DT_DIR, num); }
         } else if (!strcmp(last, "fd") || !strcmp(last, "fdinfo")) {
             static struct proc_fdinfo fds[4096];
-            static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
-            pthread_mutex_lock(&one);
+            pthread_mutex_lock(&fds_lock);
             int n = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, sizeof fds) / (int)sizeof *fds;
             for (int i = 0; i < n; i++) if (fds[i].proc_fd < HIGH_FILES) { snprintf(num, sizeof num, "%d", fds[i].proc_fd); add(d, last[2] ? DT_REG : DT_LNK, num); }
-            pthread_mutex_unlock(&one);
+            pthread_mutex_unlock(&fds_lock);
         } else if (!strcmp(last, "ns")) add_list(d, "cgroup ipc mnt net pid user uts");
         else if (!strcmp(last, "attr")) add_list(d, "current exec fscreate keycreate prev sockcreate");
         else if (!strcmp(last, "net")) add_list(d, net_files);
         else add_list(d, strstr(guest, "/task/") ? task_files : process_files);
     } else if (!strcmp(guest, "/proc/pressure")) add_list(d, "cpu io memory");
     else if (!strcmp(guest, "/proc/net")) add_list(d, net_files);
-    else if (!strncmp(guest, CGROUPS, sizeof CGROUPS - 1)) add_list(d, cgroup_files);
+    else if (cgroup_root(guest)) add_list(d, cgroup_files);
     // and what is on the disk
     DIR *disk = path_host(-100, guest, 0, host) ? NULL : opendir(host);
     for (struct dirent *e; disk && (e = readdir(disk));) add(d, e->d_type, e->d_name);
@@ -547,7 +580,7 @@ long folder_seek(struct file *f, int64_t to) {
 
 // ---- what the file calls use -------------------------------------------------------------------
 
-static bool ours(const char *guest) { return !strncmp(guest, "/proc", 5) || !strncmp(guest, "/sys", 4) || old_cgroup_file(guest); }
+static bool ours(const char *guest) { return !strncmp(guest, "/proc", 5) || !strncmp(guest, "/sys", 4) || cgroup_root(guest) || old_cgroup_file(guest); }
 
 long proc_open(struct thread *t, const char *guest, int flags) {
     if (!strcmp(guest, "/dev/binderfs/features/extended_error")) return temp_file("1\n", 2);
@@ -574,6 +607,15 @@ long proc_open(struct thread *t, const char *guest, int flags) {
     if (kind == NONE) return -1000;
     if (kind == FOLDER) return (flags & 3) ? -21 : folder_open(guest, flags & O_CLOEXEC ? 02000000 : 0);
     if (flags & O_DIRECTORY) return -20;
+    size_t len = strlen(guest);
+    if (len > 4 && !strcmp(guest + len - 4, "/mem") && !strncmp(guest, "/proc/", 6)) {
+        int id = atoi(guest + 6), fd;
+        struct task *k = proc_find(pid_out(id)) ? NULL : task_find(id);
+        struct memory_file *m = keep_new(sizeof *m);
+        m->pid = k ? k->pid : pid_out(id);
+        if ((fd = kqueue()) < 0) return err(-1);
+        return file_add(fd, FILE_MEMORY, flags & O_CLOEXEC ? 02000000 : 0, m) ? fd : -24;
+    }
     if (kind == CONTROL && flags & 3) {
         struct control *c = keep_new(sizeof *c);
         strlcpy(c->path, guest, sizeof c->path);

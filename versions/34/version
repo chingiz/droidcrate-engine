@@ -6,4 +6,4 @@ SHA256=1447958a4c6747c44390ac5f5f4c894be6d1dfce93868a0385a95c5f0ae4c339
 DOWNLOAD="705 MB" DISK="2 GB"
 RUNTIME_OF=35    # Android's runtime is that of this version
 ART=art/prebuilt ART_BUILD=build/art/out    # the parts of it that are ours: in the repository, or one's own build
-HAS="camera"    # what not all versions have
+HAS="camera google"    # what not all versions have

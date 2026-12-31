@@ -1,0 +1,23 @@
+the size that was asked for: yes
+map at half a page: Invalid argument
+map at a page: ok
+new memory is empty, its neighbours stay: 7 0 7
+a file from half a page on: Invalid argument
+a file from its start: ok
+the file is there: ELF
+protect half a page in: Invalid argument
+protect half a page: ok
+unmap half a page in: Invalid argument
+unmap half a page: ok
+which are there: ok
+which are there, up to a hole: Out of memory
+which are there, from half a page on: Invalid argument
+empty it: ok
+empty, and the next one not: 0 7
+empty half a page in: Invalid argument
+move half a page in: Invalid argument
+grow: ok
+grown: 7 0
+replaced 0 times wrongly, and read as empty meanwhile: no
+code that runs while others may write next to it: 0 0
+statm: plausible

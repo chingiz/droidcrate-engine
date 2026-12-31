@@ -26,14 +26,28 @@ public class Check extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         thread = new HandlerThread("camera"); thread.start(); handler = new Handler(thread.getLooper());
+        Thread bluetooth = new Thread(() -> {
+            if (getIntent().hasExtra("bluetooth")) try { Bluetooth.check(this, getIntent().hasExtra("longer")); } catch (Throwable t) { say("bluetooth", false, Log.getStackTraceString(t)); }
+        });
+        bluetooth.start();
         new Thread(() -> {
+            if (getIntent().hasExtra("only")) try { bluetooth.join(); Log.i("dcecheck", "done"); return; } catch (InterruptedException t) { }
+            if (getIntent().hasExtra("videos")) try { videos(getIntent().getIntExtra("videos", 12)); Log.i("dcecheck", "done"); return; } catch (Throwable t) { say("videos", false, Log.getStackTraceString(t)); return; }
+            for (int i = getIntent().getIntExtra("old", 0); i > 0; i--) {   // --ei old N: N times only this, for a rare failure
+                try { Old.check(i & 1, handler); } catch (Throwable t) { say("camera " + (i & 1) + ", the old way", false, Log.getStackTraceString(t)); }
+                if (i == 1) { Log.i("dcecheck", "done"); return; }
+            }
             try { storage(); } catch (Throwable t) { say("storage", false, Log.getStackTraceString(t)); }
             try { sound(); } catch (Throwable t) { say("sound", false, Log.getStackTraceString(t)); }
             try { internet(); } catch (Throwable t) { say("internet", false, Log.getStackTraceString(t)); }
             if (cameras()) for (String id : new String[] {"0", "1"}) try { camera(id); } catch (Throwable t) { say("camera " + id, false, Log.getStackTraceString(t)); }
+            if (cameras()) for (int id : new int[] {0, 1}) try { Old.check(id, handler); } catch (Throwable t) { say("camera " + id + ", the old way", false, Log.getStackTraceString(t)); }
             try { video(); } catch (Throwable t) { say("video", false, Log.getStackTraceString(t)); }
             if (android.os.Build.VERSION.SDK_INT >= 29) try { int n = Shapes.wrong(); say("many shapes at once", n < 1500, n + " wrong pixels"); } catch (Throwable t) { say("many shapes at once", false, Log.getStackTraceString(t)); }
             try { colors(); } catch (Throwable t) { say("colors", false, Log.getStackTraceString(t)); }
+            try { size(); } catch (Throwable t) { say("the size of the disk", false, Log.getStackTraceString(t)); }
+            try { webgl(); } catch (Throwable t) { say("webgl", false, Log.getStackTraceString(t)); }
+            try { bluetooth.join(); } catch (InterruptedException t) { }
             Log.i("dcecheck", "done");
         }).start();
     }
@@ -54,6 +68,29 @@ public class Check extends Activity {
         android.net.Uri u = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
         try (java.io.OutputStream o = getContentResolver().openOutputStream(u)) { Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, o); }
         say("a picture can be added to the gallery", getContentResolver().delete(u, null, null) == 1, "" + u);
+    }
+
+    static long round(long size) { long n = 1, unit = 1; while (n * unit < size) if ((n <<= 1) > 512) { n = 1; unit *= 1000; } return n * unit; }
+    /** Settings adds the size of Android's own files, and rounds. */
+    void size() throws Exception {
+        if (Build.VERSION.SDK_INT < 26) return;
+        long said = getSystemService(android.app.usage.StorageStatsManager.class).getTotalBytes(android.os.storage.StorageManager.UUID_DEFAULT), disk = new File("/data").getTotalSpace();
+        say("the size of the disk", said >= disk && (said <= round(disk) || said <= round(disk + (8L << 30))), said + " for " + disk);
+    }
+
+    /** A page that draws by WebGL (tests/webgl.html) */
+    void webgl() throws Exception {
+        CompletableFuture<String> f = new CompletableFuture<>();
+        runOnUiThread(() -> {
+            android.webkit.WebView w = new android.webkit.WebView(this);
+            w.getSettings().setJavaScriptEnabled(true);
+            w.setWebChromeClient(new android.webkit.WebChromeClient() {
+                @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage m) { f.complete(m.message()); return true; }
+            });
+            setContentView(w); w.loadUrl("file:///android_asset/webgl.html");
+        });
+        String got = f.get(20, TimeUnit.SECONDS);
+        say("a page draws by WebGL", got.matches(".*WebGL draws: middle 12[78] 12[78] 102, corner 2[56] 2[56] 51, error 0.*"), got);
     }
 
     /** Sound comes and goes at its own speed: players show their pictures by that clock. */
@@ -98,6 +135,7 @@ public class Check extends Activity {
         return f.get(5, TimeUnit.SECONDS);
     }
 
+    static int apart(int a, int b) { return Math.abs(Color.red(a) - Color.red(b)) + Math.abs(Color.green(a) - Color.green(b)) + Math.abs(Color.blue(a) - Color.blue(b)); }
     void camera(String id) throws Exception {
         String name = id.equals("0") ? "back: " : "front: ";
         CameraDevice d = open(id);
@@ -127,12 +165,17 @@ public class Check extends Activity {
         jpeg.setOnImageAvailableListener(r -> { try (Image i = r.acquireNextImage()) { ByteBuffer p = i.getPlanes()[0].getBuffer(); byte[] all = new byte[p.remaining()]; p.get(all); photo.complete(all); } }, handler);
         CaptureRequest.Builder p = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
         int angle = id.equals("0") ? 90 : 270;
-        p.addTarget(jpeg.getSurface()); p.set(CaptureRequest.JPEG_ORIENTATION, angle);
+        p.addTarget(jpeg.getSurface()); p.set(CaptureRequest.JPEG_ORIENTATION, angle); p.set(CaptureRequest.JPEG_THUMBNAIL_SIZE, new android.util.Size(160, 120));
         s.capture(p.build(), null, handler);
         byte[] bytes = photo.get(5, TimeUnit.SECONDS);
         Bitmap m = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-        int turned = new ExifInterface(new java.io.ByteArrayInputStream(bytes)).getAttributeInt("Orientation", 0);
+        ExifInterface exif = new ExifInterface(new java.io.ByteArrayInputStream(bytes));
+        int turned = exif.getAttributeInt("Orientation", 0);
         say(name + "a photo", m != null && m.getWidth() == 1920 && m.getHeight() == 1440 && turned == (angle == 90 ? 6 : 8), m + ", orientation " + turned);
+        byte[] small = exif.getThumbnail(); Bitmap t = small == null ? null : BitmapFactory.decodeByteArray(small, 0, small.length);
+        // The same picture: its middle, and somewhere else
+        int far = 255 * 3; if (m != null && t != null && t.getWidth() == 160 && t.getHeight() == 120) far = Math.max(apart(m.getPixel(960, 100), t.getPixel(80, 8)), apart(m.getPixel(100, 1300), t.getPixel(8, 108)));
+        say(name + "a small one inside", far < 40, t + ", " + far + " apart");
         try (FileOutputStream o = new FileOutputStream(new File(getExternalFilesDir(null), "photo" + id + ".jpg"))) { o.write(bytes); }
         d.close();
         // Only now: Android takes away what nobody mentions any more, also while the camera still uses it
@@ -147,12 +190,9 @@ public class Check extends Activity {
             say("recording profiles", known != null && known.videoFrameHeight == 1080, "" + known);
         }
         MediaRecorder r = new MediaRecorder();
-        if (Build.VERSION.SDK_INT >= 29) r.setAudioSource(MediaRecorder.AudioSource.MIC);
-        r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
-        // Android 7's own H.264 encoder crashes (it mixes up registers), and its other one makes no sound
-        r.setOutputFormat(Build.VERSION.SDK_INT >= 29 ? MediaRecorder.OutputFormat.MPEG_4 : MediaRecorder.OutputFormat.WEBM);
-        r.setVideoEncoder(Build.VERSION.SDK_INT >= 29 ? MediaRecorder.VideoEncoder.H264 : MediaRecorder.VideoEncoder.VP8);
-        if (Build.VERSION.SDK_INT >= 29) r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+        r.setAudioSource(MediaRecorder.AudioSource.MIC); r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        r.setVideoEncoder(MediaRecorder.VideoEncoder.H264); r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
         r.setVideoSize(1280, 720); r.setVideoFrameRate(30); r.setVideoEncodingBitRate(4_000_000);
         r.setOutputFile(f.getPath()); r.prepare();
         CameraDevice d = cameras ? open("0") : null;
@@ -177,13 +217,47 @@ public class Check extends Activity {
         MediaMetadataRetriever m = new MediaMetadataRetriever(); m.setDataSource(f.getPath());
         long ms = Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
         boolean heard = "yes".equals(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
-        say("a video" + (Build.VERSION.SDK_INT >= 29 ? " with sound" : "") + ", as long as it took", ms > 1500 && ms < 4000 && heard == Build.VERSION.SDK_INT >= 29, ms + " ms");
+        say("a video with sound, as long as it took", ms > 1500 && ms < 4000 && heard, ms + " ms");
         Bitmap still = m.getFrameAtTime(1_000_000);
         int light = 0;  // the word, on dark grey
         if (still != null) for (int x = 0; x < still.getWidth(); x += 4) for (int y = 0; y < still.getHeight(); y += 4) if (Color.green(still.getPixel(x, y)) > 200) light++;
         int corner = still == null ? 0 : still.getPixel(3, 3);
         say("a picture of it can be shown", still != null && (getIntent().getBooleanExtra("live", false) || light > 200 && Color.red(corner) < 60 && Math.abs(Color.red(corner) - Color.blue(corner)) < 12),
             still + ", " + light + " light, corner " + Integer.toHexString(corner));
+    }
+
+    /** Many short videos of different sizes and what they show: a white field that moves over dark grey. */
+    void videos(int rounds) throws Exception {
+        int[][] sizes = {{176, 144}, {320, 240}, {640, 480}, {720, 1280}, {1280, 720}, {1920, 1080}};
+        for (int n = 0; n < rounds; n++) {
+            int w = sizes[n % sizes.length][0], h = sizes[n % sizes.length][1];
+            File f = new File(getExternalFilesDir(null), "video-" + n + ".mp4");
+            MediaRecorder r = new MediaRecorder();
+            r.setAudioSource(MediaRecorder.AudioSource.MIC); r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            r.setVideoEncoder(MediaRecorder.VideoEncoder.H264); r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            r.setVideoSize(w, h); r.setVideoFrameRate(30); r.setVideoEncodingBitRate(4 * w * h + 200_000);
+            r.setOutputFile(f.getPath()); r.prepare(); r.start();
+            Surface to = r.getSurface();
+            Paint white = new Paint(); white.setColor(Color.WHITE);
+            for (long end = System.nanoTime() + 1_300_000_000L, i = 0; System.nanoTime() < end; i++) {
+                Canvas c = to.lockHardwareCanvas();
+                c.drawRGB(40, 40, 40); c.drawRect(w / 8 + i, h / 4, w / 2 + i, h * 3 / 4, white);
+                to.unlockCanvasAndPost(c);
+                Thread.sleep(20);
+            }
+            r.stop(); r.release();
+            MediaMetadataRetriever m = new MediaMetadataRetriever(); m.setDataSource(f.getPath());
+            Bitmap still = m.getFrameAtTime(800_000, MediaMetadataRetriever.OPTION_CLOSEST);
+            int light = 0, dark = 0, all = 0;
+            if (still != null) for (int x = 0; x < still.getWidth(); x += 2) for (int y = 0; y < still.getHeight(); y += 2) {
+                int g = Color.green(still.getPixel(x, y)); all++;
+                if (g > 220) light++; else if (g > 20 && g < 60) dark++;
+            }
+            say("video " + n + ", " + w + " x " + h, still != null && still.getWidth() == w && Math.abs(light * 100.0 / all - 18.75) < 1.5 && (light + dark) * 100.0 / all > 96,
+                still == null ? "no picture" : String.format("%.1f %% light, %.1f %% dark", light * 100.0 / all, dark * 100.0 / all));
+            m.release();
+        }
     }
 
     /** What apps draw with OpenGL has the right colors, whichever way a picture is stored. */

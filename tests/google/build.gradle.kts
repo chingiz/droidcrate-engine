@@ -4,7 +4,7 @@ layout.buildDirectory = file("../../build/test-google/app")
 android {
     namespace = "dce.google"
     compileSdk { version = release(37) }
-    defaultConfig { applicationId = "dce.google"; minSdk = 35; targetSdk = 35 }
+    defaultConfig { applicationId = "dce.google"; minSdk = 24; targetSdk = 35 }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 dependencies {

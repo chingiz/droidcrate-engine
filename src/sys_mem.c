@@ -24,7 +24,8 @@
 #define L_ANON 0x20
 #define L_NORESERVE 0x4000
 #define L_FIXED_NOREPLACE 0x100000
-#define UP4(x) (((x) + 4095) & ~4095ull)
+#define SMALL ((uint64_t)world->page)  // Android's pages: 4 KB, or as large as the Mac's
+#define UP4(x) (((x) + SMALL - 1) & ~(SMALL - 1))
 #define GONE 0xff  // a quarter that isn't mapped
 
 static int prot_to_mac(uint64_t p) {
@@ -151,6 +152,7 @@ void *map_near(uint64_t start, uint64_t end, size_t len) {
 
 static struct { _Atomic uint64_t from, to; _Atomic bool view; } mixes[512];
 static _Atomic int mix_count;
+static _Atomic uint32_t changes;  // of what may be done with memory
 
 static void mixed_remove(uint64_t from, uint64_t to) {
     int n = mix_count;
@@ -165,7 +167,12 @@ static void mixed_remove(uint64_t from, uint64_t to) {
         else mixes[i].to = mixes[i].from = 0;
     }
 }
+static int mixed_at(uint64_t page) {
+    for (int i = 0; i < mix_count; i++) if (page >= mixes[i].from && page < mixes[i].to) return i;
+    return -1;
+}
 static long mixed_note(uint64_t from, uint64_t to, bool view) {
+    changes++;
     mixed_remove(from, to);
     int i = 0;
     while (i < mix_count && mixes[i].to) i++;
@@ -194,7 +201,7 @@ bool mixed_writable(void) {
 // Code that writes to its own page: that instruction runs in a page of its own, from where a breakpoint leads back.
 // If it's the second half of ldxr/stxr, the first half comes along: the store only works if nothing at all has happened
 // since the load, so with a signal in between it would fail forever.
-struct step { uint32_t touch[16], code[64], exits[40]; uint64_t back[40], outer; };
+struct step { uint32_t touch[16], code[64], exits[40]; uint64_t back[40], outer, from; int n, load; };
 
 // The bits of a branch that say how far, and that distance
 static int branch(uint32_t c, int *low, int64_t *far) {
@@ -225,7 +232,7 @@ static const uint32_t *pair_find(const uint32_t *at, const uint32_t **from, cons
     *last = at;
     return before ? *from : NULL;
 }
-static bool step_out(struct thread *t, uint64_t pc, uint64_t data, uint64_t *to) {
+bool step_out(struct thread *t, uint64_t pc, uint64_t data, uint64_t *to) {
     const uint32_t *at = (const uint32_t *)pc, *from = at, *last = at, *load = pair_find(at, &from, &last);
     struct step *s = mmap((void *)place, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (s == MAP_FAILED) return false;
@@ -262,6 +269,9 @@ again:;
     };
     memcpy(s->touch, touch, sizeof touch);
     s->outer = t->step;
+    s->from = (uint64_t)from;
+    s->n = n;
+    s->load = (int)(load - from);
     mprotect(s, PAGE, PROT_READ | PROT_EXEC);
     sys_icache_invalidate(s, sizeof *s);
     t->step = (uint64_t)s;
@@ -277,8 +287,21 @@ bool step_back(struct thread *t, ucontext_t *u) {
     munmap(s, PAGE);
     return true;
 }
+void step_undo(struct thread *t, ucontext_t *u) {
+    struct step *s = (void *)t->step;
+    struct __darwin_arm_thread_state64 *r = &u->uc_mcontext->__ss;
+    uint64_t pc = r->__pc;
+    if (pc >= (uint64_t)s->touch && pc < (uint64_t)s->code) {
+        if (pc > (uint64_t)s->touch) { r->__x[16] = ((uint64_t *)r->__sp)[0]; r->__x[17] = ((uint64_t *)r->__sp)[1]; r->__sp += 16; }
+        r->__pc = s->from + (uint64_t)s->load * 4;
+    } else if (pc >= (uint64_t)s->code && pc < (uint64_t)(s->code + s->n)) r->__pc = s->from + (pc - (uint64_t)s->code);
+    else return;
+    t->step = s->outer;
+    munmap(s, PAGE);
+}
 static bool run_page(uint64_t page);
 static void run_tail(uint64_t page);
+static bool allowed_now(struct thread *t, uint64_t at, uint64_t esr);
 // In the signal handler
 bool mixed_fault(struct thread *t, ucontext_t *u) {
     uint64_t esr = u->uc_mcontext->__es.__esr, kind = esr >> 26, pc = u->uc_mcontext->__ss.__pc;
@@ -291,12 +314,14 @@ bool mixed_fault(struct thread *t, ucontext_t *u) {
             return true;
         }
     }
-    int i = 0;
-    while (i < mix_count && !(page >= mixes[i].from && page < mixes[i].to)) i++;
-    if (i == mix_count) return false;
+    int i = mixed_at(page);
+    if (i < 0) return allowed_now(t, kind == 0x20 ? pc : u->uc_mcontext->__es.__far, esr);
     if (kind == 0x20) return run_page(page);
     if (kind != 0x24 || mixes[i].view || !(esr & 64)) return false;
-    if (page == PAGE_DOWN(pc) && t) {
+    // This interruption makes the second half of ldxr/stxr fail. If the program calls into the page before it tries again,
+    // that never ends, so both halves run as if the page was the code's own.
+    bool half = (*(uint32_t *)pc & 0x3fc00000) == 0x08000000;
+    if ((page == PAGE_DOWN(pc) || half) && t) {
         uint64_t to;
         if (!step_out(t, pc, u->uc_mcontext->__es.__far, &to)) return false;
         u->uc_mcontext->__ss.__pc = to;
@@ -363,6 +388,16 @@ bool part_writable(uint64_t at) {
     uint8_t prot = p ? p->prot[at % PAGE / 4096] : PROT_WRITE;
     pthread_mutex_unlock(&parts_lock);
     return prot != GONE && prot & PROT_WRITE;
+}
+
+// Whether a quarter of a page has been unmapped, while the rest of the page is still there.
+static bool part_gone(uint64_t at) {
+    if (!part_count) return false;
+    pthread_mutex_lock(&parts_lock);
+    struct part *p = *slot(PAGE_DOWN(at));
+    bool gone = p && p->prot[at % PAGE / 4096] == GONE;
+    pthread_mutex_unlock(&parts_lock);
+    return gone;
 }
 
 // Make the real page match its quarters.
@@ -506,10 +541,10 @@ static long map_pages(uint64_t at, uint64_t len, int prot, int flags, int fd, ui
     if (flags & MAP_SHARED && fd >= 0) return map_shared_code(at, len, prot, flags, fd, off);
     struct spare *s = fd >= 0 && flags & MAP_FIXED && !(prot & PROT_WRITE) ? spare_of(at, len) : NULL;
     uint64_t pool = s ? s->from + s->used : 0;
-    struct code k;
-    if (s && !cache_key(&k, fd, at, len, off, bytes, pool)) s = NULL;
     uint64_t tail_end = 0, tail = s ? tail_of(fd, at, off, s, &tail_end) : 0;
     if (tail_end > at + len) tail = 0;
+    struct code k;
+    if (s && !cache_key(&k, fd, at, len, off, bytes, pool)) s = NULL;  // it can't be stored: then only for this process
     if (s && cache_map(&k, at, pool, s->room - s->used, PROT_READ | PROT_EXEC)) {
         s->used += k.pool;
         patch_known(at, len, pool, k.pool, tail, tail_end);
@@ -581,7 +616,7 @@ SYS(mmap) {
     UNUSED;
     uint64_t len = UP4(b), off = f;
     int prot = prot_to_mac(c), fd = (int)e, flags = d & L_SHARED ? MAP_SHARED : MAP_PRIVATE;
-    if (!b || off % 4096) return -22;
+    if (!b || off % SMALL) return -22;
     if (d & L_NORESERVE) flags |= MAP_NORESERVE;
     if (d & L_ANON) { flags |= MAP_ANON; fd = -1; off = 0; }
     if (fd >= 0 && flags & MAP_SHARED && prot & PROT_WRITE && seals_of(fd) & 24) return -1;
@@ -589,7 +624,7 @@ SYS(mmap) {
     pthread_mutex_lock(&parts_lock);
     long r;
     if (d & L_FIXED) {
-        if (a % 4096) r = -22;
+        if (a % SMALL) r = -22;
         else if (a < 1ull << 32 || a < place) r = -12;  // macOS keeps the first 4 GB out of reach
         else r = map_fixed(a, a + len, prot, flags | MAP_FIXED, fd, off);
     } else if (!a && d & L_ANON && !(d & L_NORESERVE) && !prot && flags & MAP_PRIVATE) {
@@ -620,9 +655,27 @@ SYS(mmap) {
     return r;
 }
 
+// Another thread may have changed the page after the fault. Linux looks again before it reports one, so we do, too. Android 7's
+// compiler makes all of its code writable for a moment, each time that it adds some, while other threads run it.
+static bool allowed_now(struct thread *t, uint64_t at, uint64_t esr) {
+    uint64_t kind = esr >> 26, why = esr & 0x3c;
+    if (!t || t->in_host || (kind != 0x20 && kind != 0x24) || (why != 4 && why != 12)) return false;  // not there, or not allowed
+    int want = kind == 0x20 ? VM_PROT_EXECUTE : esr & 64 ? VM_PROT_WRITE : VM_PROT_READ;
+    struct vm_region_submap_info_64 i;
+    uint64_t start, end;
+    pthread_mutex_lock(&parts_lock);  // so a change that has begun is complete
+    uint32_t now = changes;
+    bool yes = mixed_at(PAGE_DOWN(at)) >= 0 || (region_at(at, &i, &start, &end) && start <= at && i.protection & want);
+    yes = yes && !(t->again_at == at && t->again == now);
+    pthread_mutex_unlock(&parts_lock);
+    if (yes) { t->again_at = at; t->again = now; }
+    return yes;
+}
+
 // Apply a change to [from, to): partial pages at the edges through their quarters, the rest directly.
 static long change(uint64_t from, uint64_t to, uint8_t prot, long (*whole)(uint64_t from, uint64_t to, int prot)) {
     long r = 0;
+    changes++;
     while (from < to && !r) {
         uint64_t page = PAGE_DOWN(from);
         if (page == from && to - from >= PAGE) {
@@ -656,7 +709,7 @@ static long protect_whole(uint64_t from, uint64_t to, int prot) {
 
 SYS(munmap) {
     UNUSED;
-    if (a % 4096 || !b) return -22;
+    if (a % SMALL || !b) return -22;
     uint64_t end = a + UP4(b);
     if (t && t->r.sp > a && t->r.sp <= end) {  // a thread freeing its own stack on the way out
         t->unmap_at = a;
@@ -671,23 +724,18 @@ SYS(munmap) {
 
 SYS(mprotect) {
     UNUSED;
-    if (a % 4096) return -22;
+    if (a % SMALL) return -22;
     if (!b) return 0;
     uint64_t end = a + UP4(b);
     int prot = prot_to_mac(c);
+    long r = 0;
+    pthread_mutex_lock(&parts_lock);
     if (prot & PROT_EXEC && !(prot & PROT_WRITE)) {
         uint64_t from = PAGE_DOWN(a), to = PAGE_UP(end);
-        if (!patched_already(a, end - a)) {
-            // Write access to a private file mapping gives us our own copy of the page.
-            if (mprotect((void *)from, to - from, PROT_READ | PROT_WRITE) < 0) return err(-1);
-            pthread_mutex_lock(&parts_lock);
-            int r = patch_here(a, end - a, 0, 0);
-            pthread_mutex_unlock(&parts_lock);
-            if (r < 0) return r;
-        }
+        // Write access to a private file mapping gives us our own copy of the page.
+        if (!patched_already(a, end - a)) r = mprotect((void *)from, to - from, PROT_READ | PROT_WRITE) < 0 ? err(-1) : patch_here(a, end - a, 0, 0);
     }
-    pthread_mutex_lock(&parts_lock);
-    long r = change(a, end, (uint8_t)prot, protect_whole);
+    if (r >= 0) r = change(a, end, (uint8_t)prot, protect_whole);
     pthread_mutex_unlock(&parts_lock);
     return r;
 }
@@ -735,11 +783,28 @@ static long grow_file(uint64_t a, uint64_t old_len, uint64_t new_len, uint64_t w
     return to;
 }
 
+// Other threads may read what a fixed mremap replaces: Android's linker does so with the table for its checks of calls
+// (CFI), and a check that finds zeros there ends the program. So the new bytes go over the old ones, without a gap.
+#define REPLACED_AT_ONCE (4 << 20)
+static bool replace(uint64_t to, uint64_t from, uint64_t n, int protection) {
+    struct vm_region_submap_info_64 i;
+    uint64_t start, end;
+    if (n > REPLACED_AT_ONCE) return false;
+    for (uint64_t at = to; at < to + n; at = end) {
+        if (!region_at(at, &i, &start, &end) || start > at || i.external_pager || i.inheritance == VM_INHERIT_SHARE || (i.protection & VM_PROT_EXECUTE)) return false;
+    }
+    for (uint64_t at = to; at < to + n; at += SMALL) if (part_gone(at)) return false;
+    if (sys_mprotect(NULL, to, n, 3, 0, 0, 0)) return false;
+    memcpy((void *)to, (void *)from, n);
+    sys_mprotect(NULL, to, n, (uint64_t)protection, 0, 0, 0);
+    sys_munmap(NULL, from, n, 0, 0, 0, 0);
+    return true;
+}
 SYS(mremap) {
     UNUSED;
     uint64_t old_len = UP4(b), new_len = UP4(c);
     bool fixed = d & 2;
-    if (a % 4096 || !c || (fixed && e % 4096)) return -22;
+    if (a % SMALL || !c || (fixed && e % SMALL)) return -22;
     if (!fixed && new_len <= old_len) return new_len < old_len ? sys_munmap(NULL, a + new_len, old_len - new_len, 0, 0, 0, 0) ?: (long)a : (long)a;
     if (!fixed && !(d & 1)) return -12;
     struct vm_region_submap_info_64 i;
@@ -749,6 +814,8 @@ SYS(mremap) {
         long r = grow_file(a, old_len, new_len, fixed ? e : 0, &i, start);
         if (r) return r;
     }
+    if (fixed && new_len == old_len && end >= a + old_len && !i.external_pager && i.inheritance != VM_INHERIT_SHARE && !(i.protection & VM_PROT_EXECUTE)
+        && (e >= a + old_len || a >= e + new_len) && replace(e, a, new_len, i.protection)) return (long)e;
     long to = sys_mmap(NULL, fixed ? e : 0, new_len, 3, 2 | L_ANON | (fixed ? L_FIXED : 0), ~0ull, 0);
     if (to < 0) return to;
     mach_vm_address_t at = (uint64_t)to;
@@ -763,7 +830,7 @@ SYS(mremap) {
 
 SYS(madvise) {
     UNUSED;
-    if (a % 4096) return -22;
+    if (a % SMALL) return -22;
     uint64_t end = a + UP4(b);
     if (c == 8) return PAGE_UP(a) < PAGE_DOWN(end) ? err(madvise((void *)PAGE_UP(a), PAGE_DOWN(end) - PAGE_UP(a), MADV_FREE)) : 0;
     if (c != 4) return 0;
@@ -784,10 +851,10 @@ SYS(madvise) {
     return 0;
 }
 
-// Which pages are in memory: a byte for each of Android's 4 KB pages
+// Which pages are in memory: a byte for each of Android's pages
 SYS(mincore) {
     UNUSED;
-    if (a % 4096) return -22;
+    if (a % SMALL) return -22;
     uint8_t *out = (uint8_t *)c;
     for (uint64_t at = a, end = a + UP4(b); at < end;) {
         struct vm_region_submap_info_64 i;
@@ -799,24 +866,59 @@ SYS(mincore) {
             uint64_t page = PAGE_DOWN(at), n = (PAGE_UP(stop) - page) / PAGE;
             if (n > sizeof now) n = sizeof now;
             if (mincore((void *)page, n * PAGE, now) < 0) memset(now, 1, n);
-            for (; at < stop && at < page + n * PAGE; at += 4096) *out++ = now[(at - page) / PAGE] & 1;
+            for (; at < stop && at < page + n * PAGE; at += SMALL) {
+                if (part_gone(at)) return -12;
+                *out++ = now[(at - page) / PAGE] & 1;
+            }
         }
     }
     return 0;
 }
 
-// Reading our own memory without crashing on bad addresses, which stack traces rely on
-SYS(process_vm_readv) {
-    UNUSED;
+// The program may not write there itself, but its debugger may, as on Linux. All of it is in one page.
+long mem_poke(uint64_t at, const void *from, uint64_t n) {
+    struct vm_region_submap_info_64 i;
+    uint64_t start, end, page = PAGE_DOWN(at);
+    long r = 0;
+    pthread_mutex_lock(&parts_lock);
+    if (!region_at(at, &i, &start, &end) || start > at) r = -14;
+    else {
+        bool may = i.protection & PROT_WRITE;
+        if (!may && mprotect((void *)page, PAGE, PROT_READ | PROT_WRITE)) r = -14;
+        else {
+            memcpy((void *)at, from, n);
+            if (!may) mprotect((void *)page, PAGE, i.protection);
+            if (i.protection & PROT_EXEC) sys_icache_invalidate((void *)at, n);
+        }
+        changes++;
+    }
+    pthread_mutex_unlock(&parts_lock);
+    return r;
+}
+
+// Our own memory, without crashing on bad addresses, which stack traces rely on, or that of a process that we trace
+static long vm_copy_(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, bool write);
+SYS(process_vm_writev) { UNUSED; return vm_copy_(a, b, c, d, e, true); }
+SYS(process_vm_readv) { UNUSED; return vm_copy_(a, b, c, d, e, false); }
+static long vm_copy_(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, bool write) {
     struct vec { uint64_t at, len; } *to = (void *)b, *from = (void *)d;
-    if (pid_out((int)a) != getpid()) return -3;
+    int pid = pid_out((int)a);
+    if (pid != getpid()) {
+        struct task *k = proc_find(pid) ? NULL : task_find((int)a);
+        if (k) pid = k->pid;
+        if (!proc_find(pid)) return -3;
+    }
     long done = 0;
     uint64_t i = 0, j = 0, x = 0, y = 0;
     while (i < c && j < e) {
         uint64_t n = to[i].len - x < from[j].len - y ? to[i].len - x : from[j].len - y;
         mach_vm_size_t got = 0;
-        if (n && mach_vm_read_overwrite(mach_task_self(), from[j].at + y, n, to[i].at + x, &got)) return done ? done : -14;
-        done += (long)n; x += n; y += n;
+        long r = (long)n;
+        if (n && pid != getpid()) r = trace_memory(pid, from[j].at + y, (uint8_t *)to[i].at + x, n, write);
+        else if (n && mach_vm_read_overwrite(mach_task_self(), write ? to[i].at + x : from[j].at + y, n, write ? from[j].at + y : to[i].at + x, &got)) r = -14;
+        if (r < 0) return done ? done : r;
+        done += r; x += n; y += n;
+        if (r < (long)n) return done;
         if (x == to[i].len) { i++; x = 0; }
         if (y == from[j].len) { j++; y = 0; }
     }

@@ -15,3 +15,5 @@ put "$top/tools/droidcrate-location" system/bin/droidcrate-location 755
 # Before Android 9 a network with fixed addresses has no proxy of its own
 put "$top/tools/droidcrate-proxy" system/bin/droidcrate-proxy 755
 put "$top/tools/droidcrate-tools.jar" system/framework/droidcrate-tools.jar
+# Its H.264 encoder crashed
+python3 -I "$version/fix-encoder.py" system/lib64

@@ -5,7 +5,10 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.graphics.Bitmap;
+import android.location.Address;
+import android.location.Geocoder;
 import android.location.Location;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -31,6 +34,7 @@ import com.google.android.gms.maps.model.MarkerOptions;
 import com.google.android.gms.security.ProviderInstaller;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /** Uses Google Play services through Google's libraries and logs what works, one line each. The script sets the place. */
@@ -72,10 +76,15 @@ public class Check extends Activity {
 
     boolean hasGoogles(String name) {
         try {
-            Signature[] own = getPackageManager().getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo.getApkContentsSigners();
-            Signature[] gms = getPackageManager().getPackageInfo("com.google.android.gms", PackageManager.GET_SIGNING_CERTIFICATES).signingInfo.getApkContentsSigners();
-            return own[0].equals(gms[0]);
+            return signers(name)[0].equals(signers("com.google.android.gms")[0]);
         } catch (PackageManager.NameNotFoundException e) { return false; }
+    }
+    Signature[] signers(String name) throws PackageManager.NameNotFoundException {    // two ways to ask, the new one since Android 9
+        Signature[] old = getPackageManager().getPackageInfo(name, PackageManager.GET_SIGNATURES).signatures;
+        if (Build.VERSION.SDK_INT < 28) return old;
+        Signature[] now = getPackageManager().getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo.getApkContentsSigners();
+        check("both ways to ask agree", Arrays.equals(old, now), name);
+        return now;
     }
 
     void location() {
@@ -121,12 +130,29 @@ public class Check extends Activity {
     }
 
     void address() {
-        if (!android.location.Geocoder.isPresent()) { fail("address", "Android has nobody to ask"); return; }
-        new android.location.Geocoder(this).getFromLocation(PLACE.latitude, PLACE.longitude, 1, new android.location.Geocoder.GeocodeListener() {
-            @Override public void onGeocode(java.util.List<android.location.Address> found) { check("address", !found.isEmpty(), found.isEmpty() ? "nothing found" : found.get(0).getAddressLine(0)); }
+        if (!Geocoder.isPresent()) { fail("address", "Android has nobody to ask"); return; }
+        if (Build.VERSION.SDK_INT < 33) {
+            new Thread(() -> {
+                try {
+                    List<Address> list = null;
+                    for (int i = 0; list == null; i++)    // right after its start, Android hasn't found microG yet
+                        try { list = new Geocoder(this).getFromLocation(PLACE.latitude, PLACE.longitude, 1); }
+                        catch (java.io.IOException e) { if (i == 10 || !e.toString().contains("not Available")) throw e; SystemClock.sleep(500); }
+                    found(list);
+                } catch (java.io.IOException e) {
+                    // Android 7 doesn't know the authority behind OpenStreetMap's certificate. A phone with it says the same
+                    boolean asOnPhones = Build.VERSION.SDK_INT < 26 && e.toString().contains("Trust anchor");
+                    later.post(() -> check("address", asOnPhones, e.toString()));
+                }
+            }).start();
+            return;
+        }
+        new Geocoder(this).getFromLocation(PLACE.latitude, PLACE.longitude, 1, new Geocoder.GeocodeListener() {
+            @Override public void onGeocode(List<Address> list) { found(list); }
             @Override public void onError(String error) { fail("address", error); }
         });
     }
+    void found(List<Address> list) { later.post(() -> check("address", !list.isEmpty(), list.isEmpty() ? "nothing found" : list.get(0).getAddressLine(0))); }
 
     @Override protected void onStart() { super.onStart(); map.onStart(); }
     @Override protected void onResume() { super.onResume(); map.onResume(); }

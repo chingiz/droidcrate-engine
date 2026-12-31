@@ -945,7 +945,11 @@ static void handle(struct msg *m) {
         ports[0] = 0;
         proc_count++;
         mach_port_t before = 0;
-        mach_port_request_notification(mach_task_self(), p->life, MACH_NOTIFY_DEAD_NAME, 1, service, MACH_MSG_TYPE_MAKE_SEND_ONCE, &before);
+        if (mach_port_request_notification(mach_task_self(), p->life, MACH_NOTIFY_DEAD_NAME, 1, service, MACH_MSG_TYPE_MAKE_SEND_ONCE, &before)) {
+            proc_exit(p);  // it has died already, before we got its message
+            a.result = -L_EBADF;
+            break;
+        }
         a.proc = id;
         if (talk) note("broker: %d opens device %u", p->pid, p->device);
         break;
